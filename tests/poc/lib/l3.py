@@ -31,6 +31,27 @@ def _remove_all(npu, handles):
         raise first_error
 
 
+def _listed(npu, obj_type):
+    """OIDs of every object of obj_type that the client reports (npu.get_object_key)."""
+    return npu.get_object_key(obj_type).get(obj_type.name, [])
+
+
+def assert_oid_removed(npu, obj_type, oid, remove):
+    """
+    Call remove() and check that the object with this OID is gone.
+
+    The object must be listed before the remove (positive control), so a client
+    that cannot list objects fails here instead of passing the second check
+    without testing anything. A get on a removed OID is not used: a client may
+    reject the OID itself before the get reaches the target.
+    """
+    before = _listed(npu, obj_type)
+    assert oid in before, f"{oid} not listed among {obj_type.name} objects before remove: {before}"
+    remove()
+    after = _listed(npu, obj_type)
+    assert oid not in after, f"{oid} still listed among {obj_type.name} objects after remove: {after}"
+
+
 @pytest.fixture
 def vrf(npu):
     """Create a non-default VRF, yield its OID, remove it afterwards."""

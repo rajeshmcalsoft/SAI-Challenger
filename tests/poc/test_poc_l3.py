@@ -5,7 +5,14 @@ import pytest
 from saichallenger.common.sai_data import SaiObjType
 
 from .lib import data
-from .lib.l3 import neighbor_nexthop, next_hop_group, port_rif, vlan_rif, vrf  # noqa: F401  (pytest fixtures)
+from .lib.l3 import (
+    assert_oid_removed,
+    neighbor_nexthop,  # noqa: F401  (pytest fixture)
+    next_hop_group,  # noqa: F401  (pytest fixture)
+    port_rif,  # noqa: F401  (pytest fixture)
+    vlan_rif,  # noqa: F401  (pytest fixture)
+    vrf,  # noqa: F401  (pytest fixture)
+)
 
 pytestmark = pytest.mark.l3
 
@@ -25,31 +32,116 @@ ROUTE_V4_DEFAULT = D.route.v4_default
 PACKET_ACTION = "SAI_ROUTE_ENTRY_ATTR_PACKET_ACTION"
 FORWARD = "SAI_PACKET_ACTION_FORWARD"
 DROP = "SAI_PACKET_ACTION_DROP"
+TRAP = "SAI_PACKET_ACTION_TRAP"
 NEXT_HOP_ID = "SAI_ROUTE_ENTRY_ATTR_NEXT_HOP_ID"
 SUCCESS = "SAI_STATUS_SUCCESS"
 
 
-def test_poc_l3_vrf_default_admin_state(npu, vrf):
-    # A new (non-default) VRF has admin state "true" by default
-    # (see TestNonDefaultVrf in tests/ut/test_vrf_ut.py).
-    # The expected result follows the SAI specification. A target that cannot
-    # read a never-set attribute (saivs: SAI_STATUS_NOT_IMPLEMENTED,
-    # saivpp: SAI_STATUS_ITEM_NOT_FOUND) is recorded in its profile under
-    # expected_gaps, not here. Verified on saivs, saivpp and saivs-thrift
-    # on 21 Oct 2026; all three appear as strict xfail via the profile.
-    state = npu.get(vrf, ["SAI_VIRTUAL_ROUTER_ATTR_ADMIN_V4_STATE"]).value()
-    assert state == "true"
+# Attributes of a new virtual router that have a default in the SAI spec
+# (saivirtualrouter.h, @default). SRC_MAC_ADDRESS defaults to the switch
+# SRC_MAC_ADDRESS, so its expected value is read from the switch (None here).
+VRF_DEFAULTS = [
+    pytest.param("SAI_VIRTUAL_ROUTER_ATTR_ADMIN_V4_STATE", "true", id="admin_v4"),
+    pytest.param("SAI_VIRTUAL_ROUTER_ATTR_ADMIN_V6_STATE", "true", id="admin_v6"),
+    pytest.param("SAI_VIRTUAL_ROUTER_ATTR_SRC_MAC_ADDRESS", None, id="src_mac"),
+    pytest.param("SAI_VIRTUAL_ROUTER_ATTR_VIOLATION_TTL1_PACKET_ACTION", "SAI_PACKET_ACTION_TRAP", id="ttl1_action"),
+    pytest.param(
+        "SAI_VIRTUAL_ROUTER_ATTR_VIOLATION_IP_OPTIONS_PACKET_ACTION", "SAI_PACKET_ACTION_TRAP", id="ip_options_action"
+    ),
+    pytest.param("SAI_VIRTUAL_ROUTER_ATTR_UNKNOWN_L3_MULTICAST_PACKET_ACTION", "SAI_PACKET_ACTION_DROP", id="unknown_l3_mc_action"),
+    pytest.param("SAI_VIRTUAL_ROUTER_ATTR_LABEL", "", id="label"),
+]
 
 
-def test_poc_l3_vrf_create_readback(npu, vrf):
-    # Follows tests/test_vrf.py::test_default_vrf: set the attribute first, then
-    # read it back. "false" differs from the SAI default (saivirtualrouter.h:
-    # @default true), so reading "false" back proves the set worked. Setting
-    # "true" would not: it could be read from the default without the set taking
-    # effect.
-    npu.set(vrf, ["SAI_VIRTUAL_ROUTER_ATTR_ADMIN_V4_STATE", "false"])
-    state = npu.get(vrf, ["SAI_VIRTUAL_ROUTER_ATTR_ADMIN_V4_STATE", "true"]).value()
-    assert state == "false"
+@pytest.mark.parametrize("attr, expected", VRF_DEFAULTS)
+def test_poc_l3_vrf_default_attrs(npu, vrf, attr, expected):
+    # A new (non-default) VRF created with no attributes reports the SAI default
+    # of every attribute that has one. One item per attribute, so a target that
+    # cannot read one of them is recorded in its profile under expected_gaps
+    # for that item only, not here.
+    assert vrf != npu.default_vrf_oid, "the vrf fixture must give a non-default VRF"
+
+    if expected is None:
+        expected = npu.get(npu.switch_oid, ["SAI_SWITCH_ATTR_SRC_MAC_ADDRESS"]).value()
+
+    value = npu.get(vrf, [attr]).value()
+    assert value.lower() == expected.lower(), f"{attr}: got {value!r}, SAI default is {expected!r}"
+
+
+# A value for every CREATE_AND_SET virtual router attribute that differs from
+# its SAI default (saivirtualrouter.h, @default), so reading it back proves the
+# set or create took effect: it cannot come from the default. The third element
+# is a placeholder of the attribute's type for the get.
+VRF_NON_DEFAULTS = [
+    pytest.param("SAI_VIRTUAL_ROUTER_ATTR_ADMIN_V4_STATE", "false", "true", id="admin_v4"),
+    pytest.param("SAI_VIRTUAL_ROUTER_ATTR_ADMIN_V6_STATE", "false", "true", id="admin_v6"),
+    pytest.param("SAI_VIRTUAL_ROUTER_ATTR_SRC_MAC_ADDRESS", D.vrf.src_mac, "00:00:00:00:00:00", id="src_mac"),
+    pytest.param("SAI_VIRTUAL_ROUTER_ATTR_VIOLATION_TTL1_PACKET_ACTION", DROP, "", id="ttl1_action"),
+    pytest.param("SAI_VIRTUAL_ROUTER_ATTR_VIOLATION_IP_OPTIONS_PACKET_ACTION", DROP, "", id="ip_options_action"),
+    pytest.param("SAI_VIRTUAL_ROUTER_ATTR_UNKNOWN_L3_MULTICAST_PACKET_ACTION", TRAP, "", id="unknown_l3_mc_action"),
+    pytest.param("SAI_VIRTUAL_ROUTER_ATTR_LABEL", D.vrf.label, "", id="label"),
+]
+
+
+def _assert_src_mac_not_switch_mac(npu, attr, value):
+    # SRC_MAC_ADDRESS defaults to the switch SRC_MAC_ADDRESS. If the test value
+    # were the same, reading it back would not prove anything.
+    if attr == "SAI_VIRTUAL_ROUTER_ATTR_SRC_MAC_ADDRESS":
+        switch_mac = npu.get(npu.switch_oid, ["SAI_SWITCH_ATTR_SRC_MAC_ADDRESS", "00:00:00:00:00:00"]).value()
+        assert value.lower() != switch_mac.lower(), "test SRC_MAC must differ from the switch SRC_MAC (the default)"
+
+
+@pytest.mark.parametrize("attr, value, placeholder", VRF_NON_DEFAULTS)
+def test_poc_l3_vrf_set_readback(npu, vrf, attr, value, placeholder):
+    # The vrf fixture creates a VRF with no attributes. Set one attribute to a
+    # non-default value and read it back. Same pattern as upstream
+    # tests/ut/test_vrf_ut.py::test_set_attr.
+    _assert_src_mac_not_switch_mac(npu, attr, value)
+
+    status = npu.set(vrf, [attr, value], False)
+    assert status == SUCCESS, f"set {attr}={value!r}: {status}"
+
+    got = npu.get(vrf, [attr, placeholder]).value()
+    assert got.lower() == value.lower(), f"{attr}: set {value!r}, read back {got!r}"
+
+
+@pytest.mark.parametrize("attr, value, placeholder", VRF_NON_DEFAULTS)
+def test_poc_l3_vrf_create_with_attrs(npu, attr, value, placeholder):
+    # Create a VRF with every CREATE_AND_SET attribute at a non-default value
+    # and read back the attribute under test. The vrf fixture always creates
+    # with no attributes, so this test creates and removes its own VRF.
+    _assert_src_mac_not_switch_mac(npu, attr, value)
+
+    create_attrs = []
+    for p in VRF_NON_DEFAULTS:
+        create_attrs += [p.values[0], p.values[1]]
+
+    # npu.create(..., False) returns (status, vid) on the redis and thrift clients
+    status, vrf_oid = npu.create(SaiObjType.VIRTUAL_ROUTER, create_attrs, False)
+    assert status == SUCCESS, f"VRF create with all attributes: {status}"
+    try:
+        got = npu.get(vrf_oid, [attr, placeholder]).value()
+        assert got.lower() == value.lower(), f"{attr}: created with {value!r}, read back {got!r}"
+    finally:
+        npu.remove(vrf_oid)
+
+
+def test_poc_l3_vrf_remove(npu):
+    # A removed VRF is no longer reported by the switch. Its own test, so a
+    # target that cannot list objects is recorded for this check only.
+    vrf_oid = npu.create(SaiObjType.VIRTUAL_ROUTER, [])
+    removed = False
+
+    def remove():
+        nonlocal removed
+        npu.remove(vrf_oid)
+        removed = True
+
+    try:
+        assert_oid_removed(npu, SaiObjType.VIRTUAL_ROUTER, vrf_oid, remove)
+    finally:
+        if not removed:
+            npu.remove(vrf_oid)
 
 
 def test_poc_l3_port_rif_create_remove(npu, port_rif):
