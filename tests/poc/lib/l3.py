@@ -8,6 +8,7 @@ from upstream: tests/ut/test_vrf_ut.py (VRF), tests/test_vrf.py::test_rif_create
 and tests/native/test_route.py::TestSviNeighbor (VLAN RIF).
 """
 
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
@@ -63,20 +64,28 @@ def vrf(npu):
         npu.remove(vrf_oid)
 
 
-@pytest.fixture
-def port_rif(npu, vrf, poc_ports):
+@contextmanager
+def port_rif_ctx(npu, vrf_oid, port_idx, attrs=()):
     """
-    Turn the first profile port (poc_ports(1)) into a routed port in the `vrf` VRF
-    and yield the RIF OID. Afterwards the port is put back into the default VLAN.
+    Turn port `port_idx` (an index from poc_ports()) into a routed port in VRF
+    `vrf_oid`. On exit the port is put back into the default VLAN.
+
+    `attrs` is a flat [name, value, ...] list of extra RIF create attributes.
+
+    Yields SimpleNamespace(oid=<rif oid>, port=<port oid>, remove=<callable>).
+    remove() removes the RIF; the exit step then does not remove it again, so a
+    test can check the removal itself.
     """
-    # poc_ports(n) returns port indices usable in npu.port_oids and npu.dot1q_bp_oids
-    port_idx = poc_ports(1)[0]
     port_oid = npu.port_oids[port_idx]
     bp_oid = npu.dot1q_bp_oids[port_idx]
 
     vlan_member_removed = False
     bridge_port_removed = False
-    rif_oid = None
+    rif = None
+
+    def remove():
+        npu.remove(rif.oid)
+        rif.oid = None
 
     try:
         # A port must leave the default VLAN and its bridge port before it can have a RIF
@@ -86,19 +95,20 @@ def port_rif(npu, vrf, poc_ports):
         npu.remove(bp_oid)
         bridge_port_removed = True
 
-        rif_oid = npu.create(
-            SaiObjType.ROUTER_INTERFACE,
-            [
-                "SAI_ROUTER_INTERFACE_ATTR_TYPE", "SAI_ROUTER_INTERFACE_TYPE_PORT",
-                "SAI_ROUTER_INTERFACE_ATTR_PORT_ID", port_oid,
-                "SAI_ROUTER_INTERFACE_ATTR_VIRTUAL_ROUTER_ID", vrf,
-            ],
-        )
-        yield rif_oid
+        create_attrs = [
+            "SAI_ROUTER_INTERFACE_ATTR_TYPE", "SAI_ROUTER_INTERFACE_TYPE_PORT",
+            "SAI_ROUTER_INTERFACE_ATTR_PORT_ID", port_oid,
+            "SAI_ROUTER_INTERFACE_ATTR_VIRTUAL_ROUTER_ID", vrf_oid,
+        ] + list(attrs)
+        # npu.create(..., False) returns (status, vid); the vid is not valid unless SUCCESS
+        status, rif_oid = npu.create(SaiObjType.ROUTER_INTERFACE, create_attrs, False)
+        assert status == "SAI_STATUS_SUCCESS", f"port RIF create with {create_attrs}: {status}"
+        rif = SimpleNamespace(oid=rif_oid, port=port_oid, remove=remove)
+        yield rif
     finally:
         # Undo only the steps that actually happened, in reverse order
-        if rif_oid is not None:
-            npu.remove(rif_oid)
+        if rif is not None and rif.oid is not None:
+            npu.remove(rif.oid)
 
         if bridge_port_removed:
             new_bp_oid = npu.create(
@@ -118,6 +128,17 @@ def port_rif(npu, vrf, poc_ports):
                 npu.default_vlan_oid, bp_oid, "SAI_VLAN_TAGGING_MODE_UNTAGGED"
             )
             npu.set(port_oid, ["SAI_PORT_ATTR_PORT_VLAN_ID", npu.default_vlan_id])
+
+
+@pytest.fixture
+def port_rif(npu, vrf, poc_ports):
+    """
+    Turn the first profile port (poc_ports(1)) into a routed port in the `vrf` VRF
+    and yield the RIF OID. Afterwards the port is put back into the default VLAN.
+    """
+    # poc_ports(n) returns port indices usable in npu.port_oids and npu.dot1q_bp_oids
+    with port_rif_ctx(npu, vrf, poc_ports(1)[0]) as rif:
+        yield rif.oid
 
 
 @pytest.fixture

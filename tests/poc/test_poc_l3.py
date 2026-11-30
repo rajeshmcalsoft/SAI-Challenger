@@ -10,6 +10,7 @@ from .lib.l3 import (
     neighbor_nexthop,  # noqa: F401  (pytest fixture)
     next_hop_group,  # noqa: F401  (pytest fixture)
     port_rif,  # noqa: F401  (pytest fixture)
+    port_rif_ctx,
     vlan_rif,  # noqa: F401  (pytest fixture)
     vrf,  # noqa: F401  (pytest fixture)
 )
@@ -144,9 +145,138 @@ def test_poc_l3_vrf_remove(npu):
             npu.remove(vrf_oid)
 
 
-def test_poc_l3_port_rif_create_remove(npu, port_rif):
-    rif_type = npu.get(port_rif, ["SAI_ROUTER_INTERFACE_ATTR_TYPE"]).value()
-    assert rif_type == "SAI_ROUTER_INTERFACE_TYPE_PORT"
+@pytest.mark.parametrize(
+    "attr",
+    [
+        pytest.param("SAI_ROUTER_INTERFACE_ATTR_TYPE", id="type"),
+        pytest.param("SAI_ROUTER_INTERFACE_ATTR_PORT_ID", id="port_id"),
+        pytest.param("SAI_ROUTER_INTERFACE_ATTR_VIRTUAL_ROUTER_ID", id="vrf_id"),
+    ],
+)
+def test_poc_l3_port_rif_create_attrs(npu, vrf, poc_ports, port_rif, attr):
+    # The port_rif fixture creates the RIF with exactly these 3 attributes
+    # (MANDATORY_ON_CREATE | CREATE_ONLY in sairouterinterface.h). Each reads
+    # back as created.
+    expected = {
+        "SAI_ROUTER_INTERFACE_ATTR_TYPE": "SAI_ROUTER_INTERFACE_TYPE_PORT",
+        "SAI_ROUTER_INTERFACE_ATTR_PORT_ID": npu.port_oids[poc_ports(1)[0]],
+        "SAI_ROUTER_INTERFACE_ATTR_VIRTUAL_ROUTER_ID": vrf,
+    }[attr]
+    got = npu.get(port_rif, [attr]).value()
+    assert got.lower() == expected.lower(), f"{attr}: created with {expected!r}, read back {got!r}"
+
+
+# Attributes of a port RIF that have a default in the SAI spec
+# (sairouterinterface.h, @default). SRC_MAC_ADDRESS is checked in its own test
+# because its default is the VRF's SRC_MAC_ADDRESS.
+RIF_DEFAULTS = [
+    pytest.param("SAI_ROUTER_INTERFACE_ATTR_ADMIN_V4_STATE", "true", id="admin_v4"),
+    pytest.param("SAI_ROUTER_INTERFACE_ATTR_ADMIN_V6_STATE", "true", id="admin_v6"),
+    pytest.param("SAI_ROUTER_INTERFACE_ATTR_MTU", "1514", id="mtu"),
+    pytest.param("SAI_ROUTER_INTERFACE_ATTR_INGRESS_ACL", "oid:0x0", id="ingress_acl"),
+    pytest.param("SAI_ROUTER_INTERFACE_ATTR_EGRESS_ACL", "oid:0x0", id="egress_acl"),
+    pytest.param("SAI_ROUTER_INTERFACE_ATTR_NEIGHBOR_MISS_PACKET_ACTION", TRAP, id="neighbor_miss_action"),
+    pytest.param("SAI_ROUTER_INTERFACE_ATTR_V4_MCAST_ENABLE", "false", id="v4_mcast"),
+    pytest.param("SAI_ROUTER_INTERFACE_ATTR_V6_MCAST_ENABLE", "false", id="v6_mcast"),
+    pytest.param("SAI_ROUTER_INTERFACE_ATTR_LOOPBACK_PACKET_ACTION", FORWARD, id="loopback_action"),
+    pytest.param("SAI_ROUTER_INTERFACE_ATTR_IS_VIRTUAL", "false", id="is_virtual"),
+    pytest.param("SAI_ROUTER_INTERFACE_ATTR_NAT_ZONE_ID", "0", id="nat_zone_id"),
+    pytest.param("SAI_ROUTER_INTERFACE_ATTR_DISABLE_DECREMENT_TTL", "false", id="disable_decrement_ttl"),
+    pytest.param("SAI_ROUTER_INTERFACE_ATTR_ADMIN_MPLS_STATE", "false", id="admin_mpls"),
+]
+
+
+@pytest.mark.parametrize("attr, expected", RIF_DEFAULTS)
+def test_poc_l3_port_rif_default_attrs(npu, port_rif, attr, expected):
+    # A port RIF created with only its mandatory attributes reports the SAI
+    # default of every attribute that has one. One item per attribute, so a
+    # target that cannot read one of them is recorded in its profile under
+    # expected_gaps for that item only, not here.
+    got = npu.get(port_rif, [attr]).value()
+    assert got.lower() == expected.lower(), f"{attr}: got {got!r}, SAI default is {expected!r}"
+
+
+def test_poc_l3_port_rif_src_mac_default_from_vrf(npu, vrf, poc_ports):
+    # RIF SRC_MAC_ADDRESS: @default attrvalue SAI_VIRTUAL_ROUTER_ATTR_SRC_MAC_ADDRESS.
+    # The VRF MAC is set explicitly first, so the expected value is known and
+    # differs from the switch MAC (the VRF's own default). The RIF is created
+    # without SRC_MAC and must report the VRF's MAC.
+    vrf_mac = D.vrf.src_mac
+    _assert_src_mac_not_switch_mac(npu, "SAI_VIRTUAL_ROUTER_ATTR_SRC_MAC_ADDRESS", vrf_mac)
+    npu.set(vrf, ["SAI_VIRTUAL_ROUTER_ATTR_SRC_MAC_ADDRESS", vrf_mac])
+
+    with port_rif_ctx(npu, vrf, poc_ports(1)[0]) as rif:
+        got = npu.get(rif.oid, ["SAI_ROUTER_INTERFACE_ATTR_SRC_MAC_ADDRESS", "00:00:00:00:00:00"]).value()
+    assert got.lower() == vrf_mac.lower(), f"RIF SRC_MAC: got {got!r}, VRF SRC_MAC is {vrf_mac!r}"
+
+
+# A value for every CREATE_AND_SET port RIF attribute that differs from its SAI
+# default (sairouterinterface.h, @default), so reading it back proves the set or
+# create took effect. The third element is a placeholder of the attribute's type
+# for the get. INGRESS_ACL and EGRESS_ACL are left out: a non-default value
+# needs an ACL table.
+RIF_NON_DEFAULTS = [
+    pytest.param("SAI_ROUTER_INTERFACE_ATTR_SRC_MAC_ADDRESS", D.port_rif.src_mac, "00:00:00:00:00:00", id="src_mac"),
+    pytest.param("SAI_ROUTER_INTERFACE_ATTR_ADMIN_V4_STATE", "false", "true", id="admin_v4"),
+    pytest.param("SAI_ROUTER_INTERFACE_ATTR_ADMIN_V6_STATE", "false", "true", id="admin_v6"),
+    pytest.param("SAI_ROUTER_INTERFACE_ATTR_MTU", D.port_rif.mtu, "0", id="mtu"),
+    pytest.param("SAI_ROUTER_INTERFACE_ATTR_NEIGHBOR_MISS_PACKET_ACTION", DROP, "", id="neighbor_miss_action"),
+    pytest.param("SAI_ROUTER_INTERFACE_ATTR_V4_MCAST_ENABLE", "true", "false", id="v4_mcast"),
+    pytest.param("SAI_ROUTER_INTERFACE_ATTR_V6_MCAST_ENABLE", "true", "false", id="v6_mcast"),
+    pytest.param("SAI_ROUTER_INTERFACE_ATTR_LOOPBACK_PACKET_ACTION", DROP, "", id="loopback_action"),
+    pytest.param("SAI_ROUTER_INTERFACE_ATTR_NAT_ZONE_ID", "1", "0", id="nat_zone_id"),
+    pytest.param("SAI_ROUTER_INTERFACE_ATTR_DISABLE_DECREMENT_TTL", "true", "false", id="disable_decrement_ttl"),
+    pytest.param("SAI_ROUTER_INTERFACE_ATTR_ADMIN_MPLS_STATE", "true", "false", id="admin_mpls"),
+]
+
+
+def _assert_rif_src_mac_not_default(npu, attr, value):
+    # RIF SRC_MAC defaults to the VRF SRC_MAC, which defaults to the switch MAC.
+    # The test value must differ from both, or reading it back proves nothing.
+    if attr == "SAI_ROUTER_INTERFACE_ATTR_SRC_MAC_ADDRESS":
+        _assert_src_mac_not_switch_mac(npu, "SAI_VIRTUAL_ROUTER_ATTR_SRC_MAC_ADDRESS", value)
+        assert value.lower() != D.vrf.src_mac.lower(), "test RIF SRC_MAC must differ from the test VRF SRC_MAC"
+
+
+@pytest.mark.parametrize("attr, value, placeholder", RIF_NON_DEFAULTS)
+def test_poc_l3_port_rif_set_readback(npu, port_rif, attr, value, placeholder):
+    # The port_rif fixture creates the RIF with only its mandatory attributes.
+    # Set one attribute to a non-default value and read it back.
+    _assert_rif_src_mac_not_default(npu, attr, value)
+
+    status = npu.set(port_rif, [attr, value], False)
+    assert status == SUCCESS, f"set {attr}={value!r}: {status}"
+
+    got = npu.get(port_rif, [attr, placeholder]).value()
+    assert got.lower() == value.lower(), f"{attr}: set {value!r}, read back {got!r}"
+
+
+# IS_VIRTUAL is CREATE_ONLY with @default false. "false" is given at create only
+# so the create covers every create-time attribute; its readback would not
+# prove anything, so it is not an item of its own.
+RIF_CREATE_ONLY = ["SAI_ROUTER_INTERFACE_ATTR_IS_VIRTUAL", "false"]
+
+
+@pytest.mark.parametrize("attr, value, placeholder", RIF_NON_DEFAULTS)
+def test_poc_l3_port_rif_create_with_attrs(npu, vrf, poc_ports, attr, value, placeholder):
+    # Create a port RIF with every CREATE_AND_SET attribute at a non-default
+    # value and read back the attribute under test.
+    _assert_rif_src_mac_not_default(npu, attr, value)
+
+    create_attrs = list(RIF_CREATE_ONLY)
+    for p in RIF_NON_DEFAULTS:
+        create_attrs += [p.values[0], p.values[1]]
+
+    with port_rif_ctx(npu, vrf, poc_ports(1)[0], create_attrs) as rif:
+        got = npu.get(rif.oid, [attr, placeholder]).value()
+    assert got.lower() == value.lower(), f"{attr}: created with {value!r}, read back {got!r}"
+
+
+def test_poc_l3_port_rif_remove(npu, vrf, poc_ports):
+    # A removed port RIF is no longer reported by the switch. Its own test, so
+    # a target that cannot list objects is recorded for this check only.
+    with port_rif_ctx(npu, vrf, poc_ports(1)[0]) as rif:
+        assert_oid_removed(npu, SaiObjType.ROUTER_INTERFACE, rif.oid, rif.remove)
 
 
 def test_poc_l3_port_rif_port_restored(npu, poc_ports):

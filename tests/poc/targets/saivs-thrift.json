@@ -8,6 +8,9 @@
   "expected_gaps": {
     "test_poc_l3_vrf_default_attrs[*]": "Get of a never-set virtual router attribute returns SAI_STATUS_NOT_IMPLEMENTED",
     "test_poc_l3_vrf_remove": "Removal check cannot run: the SAI-Challenger thrift client does not implement get_object_key (returns {}), so the VRF is not listed even before remove; client gap, not a target deviation",
+    "test_poc_l3_port_rif_default_attrs[*]": "Get of a never-set router interface attribute returns SAI_STATUS_NOT_IMPLEMENTED",
+    "test_poc_l3_port_rif_src_mac_default_from_vrf": "Get of the never-set router interface SRC_MAC_ADDRESS (default: the VRF SRC_MAC_ADDRESS) returns no value; the thrift client reports 'operation failed!' without a status (the other never-set router interface attributes return SAI_STATUS_NOT_IMPLEMENTED)",
+    "test_poc_l3_port_rif_remove": "Removal check cannot run: the SAI-Challenger thrift client does not implement get_object_key (returns {}), so the RIF is not listed even before remove; client gap, not a target deviation",
     "test_poc_l2_vlan_invalid_id_rejected[0]": "Target accepts VLAN ID 0",
     "test_poc_l2_vlan_invalid_id_rejected[4095]": "Target accepts VLAN ID 4095",
     "test_poc_l2_vlan_invalid_id_rejected[4096]": "Target accepts VLAN ID 4096",
