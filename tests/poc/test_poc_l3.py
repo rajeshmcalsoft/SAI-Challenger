@@ -56,6 +56,11 @@ VRF_DEFAULTS = [
 
 @pytest.mark.parametrize("attr, expected", VRF_DEFAULTS)
 def test_poc_l3_vrf_default_attrs(npu, vrf, attr, expected):
+    """A new VRF reports the SAI default for the attribute under test.
+
+    Creates a non-default VRF with no attributes, reads the attribute and compares it with its SAI default
+    (saivirtualrouter.h). SRC_MAC_ADDRESS is compared with the switch SAI_SWITCH_ATTR_SRC_MAC_ADDRESS.
+    """
     # A new (non-default) VRF created with no attributes reports the SAI default
     # of every attribute that has one. One item per attribute, so a target that
     # cannot read one of them is recorded in its profile under expected_gaps
@@ -94,6 +99,11 @@ def _assert_src_mac_not_switch_mac(npu, attr, value):
 
 @pytest.mark.parametrize("attr, value, placeholder", VRF_NON_DEFAULTS)
 def test_poc_l3_vrf_set_readback(npu, vrf, attr, value, placeholder):
+    """A VRF attribute set to a non-default value reads back as set.
+
+    Creates a VRF with no attributes, sets the attribute under test to a non-default value, checks the set
+    returns SAI_STATUS_SUCCESS and reads the attribute back. The VRF is removed on exit.
+    """
     # The vrf fixture creates a VRF with no attributes. Set one attribute to a
     # non-default value and read it back. Same pattern as upstream
     # tests/ut/test_vrf_ut.py::test_set_attr.
@@ -108,6 +118,11 @@ def test_poc_l3_vrf_set_readback(npu, vrf, attr, value, placeholder):
 
 @pytest.mark.parametrize("attr, value, placeholder", VRF_NON_DEFAULTS)
 def test_poc_l3_vrf_create_with_attrs(npu, attr, value, placeholder):
+    """A VRF created with every CREATE_AND_SET attribute reads back the attribute under test as created.
+
+    Creates a VRF with all VRF attributes at non-default values, checks the create returns SAI_STATUS_SUCCESS
+    and reads the attribute under test back. The VRF is removed on exit.
+    """
     # Create a VRF with every CREATE_AND_SET attribute at a non-default value
     # and read back the attribute under test. The vrf fixture always creates
     # with no attributes, so this test creates and removes its own VRF.
@@ -128,6 +143,10 @@ def test_poc_l3_vrf_create_with_attrs(npu, attr, value, placeholder):
 
 
 def test_poc_l3_vrf_remove(npu):
+    """A removed VRF is no longer reported by the switch.
+
+    Creates a VRF with no attributes, checks its OID is listed, removes it and checks the OID is no longer listed.
+    """
     # A removed VRF is no longer reported by the switch. Its own test, so a
     # target that cannot list objects is recorded for this check only.
     vrf_oid = npu.create(SaiObjType.VIRTUAL_ROUTER, [])
@@ -154,6 +173,11 @@ def test_poc_l3_vrf_remove(npu):
     ],
 )
 def test_poc_l3_port_rif_create_attrs(npu, vrf, poc_ports, port_rif, attr):
+    """A port RIF reads back the mandatory attribute under test as created.
+
+    Creates a VRF and a port RIF on the first profile port (type PORT, that port, that VRF), then reads the
+    attribute under test (TYPE, PORT_ID or VIRTUAL_ROUTER_ID) and compares it with the value used at create.
+    """
     # The port_rif fixture creates the RIF with exactly these 3 attributes
     # (MANDATORY_ON_CREATE | CREATE_ONLY in sairouterinterface.h). Each reads
     # back as created.
@@ -188,6 +212,11 @@ RIF_DEFAULTS = [
 
 @pytest.mark.parametrize("attr, expected", RIF_DEFAULTS)
 def test_poc_l3_port_rif_default_attrs(npu, port_rif, attr, expected):
+    """A new port RIF reports the SAI default for the attribute under test.
+
+    Creates a port RIF with only its mandatory attributes, reads the attribute and compares it with its SAI
+    default (sairouterinterface.h).
+    """
     # A port RIF created with only its mandatory attributes reports the SAI
     # default of every attribute that has one. One item per attribute, so a
     # target that cannot read one of them is recorded in its profile under
@@ -197,6 +226,11 @@ def test_poc_l3_port_rif_default_attrs(npu, port_rif, attr, expected):
 
 
 def test_poc_l3_port_rif_src_mac_default_from_vrf(npu, vrf, poc_ports):
+    """A port RIF created without SRC_MAC_ADDRESS reports the SRC_MAC_ADDRESS of its VRF.
+
+    Sets a test SRC_MAC_ADDRESS on the VRF, creates a port RIF on the first profile port without SRC_MAC_ADDRESS,
+    reads SAI_ROUTER_INTERFACE_ATTR_SRC_MAC_ADDRESS and compares it with the VRF's.
+    """
     # RIF SRC_MAC_ADDRESS: @default attrvalue SAI_VIRTUAL_ROUTER_ATTR_SRC_MAC_ADDRESS.
     # The VRF MAC is set explicitly first, so the expected value is known and
     # differs from the switch MAC (the VRF's own default). The RIF is created
@@ -240,6 +274,11 @@ def _assert_rif_src_mac_not_default(npu, attr, value):
 
 @pytest.mark.parametrize("attr, value, placeholder", RIF_NON_DEFAULTS)
 def test_poc_l3_port_rif_set_readback(npu, port_rif, attr, value, placeholder):
+    """A port RIF attribute set to a non-default value reads back as set.
+
+    Creates a port RIF with only its mandatory attributes, sets the attribute under test to a non-default
+    value, checks the set returns SAI_STATUS_SUCCESS and reads the attribute back.
+    """
     # The port_rif fixture creates the RIF with only its mandatory attributes.
     # Set one attribute to a non-default value and read it back.
     _assert_rif_src_mac_not_default(npu, attr, value)
@@ -259,6 +298,11 @@ RIF_CREATE_ONLY = ["SAI_ROUTER_INTERFACE_ATTR_IS_VIRTUAL", "false"]
 
 @pytest.mark.parametrize("attr, value, placeholder", RIF_NON_DEFAULTS)
 def test_poc_l3_port_rif_create_with_attrs(npu, vrf, poc_ports, attr, value, placeholder):
+    """A port RIF created with every CREATE_AND_SET attribute reads back the attribute under test as created.
+
+    Creates a port RIF on the first profile port with all attributes at non-default values (IS_VIRTUAL false),
+    then reads the attribute under test back and compares it with the value used at create.
+    """
     # Create a port RIF with every CREATE_AND_SET attribute at a non-default
     # value and read back the attribute under test.
     _assert_rif_src_mac_not_default(npu, attr, value)
@@ -273,6 +317,11 @@ def test_poc_l3_port_rif_create_with_attrs(npu, vrf, poc_ports, attr, value, pla
 
 
 def test_poc_l3_port_rif_remove(npu, vrf, poc_ports):
+    """A removed port RIF is no longer reported by the switch.
+
+    Creates a port RIF on the first profile port, checks its OID is listed, removes it and checks the OID is
+    no longer listed.
+    """
     # A removed port RIF is no longer reported by the switch. Its own test, so
     # a target that cannot list objects is recorded for this check only.
     with port_rif_ctx(npu, vrf, poc_ports(1)[0]) as rif:
@@ -280,6 +329,11 @@ def test_poc_l3_port_rif_remove(npu, vrf, poc_ports):
 
 
 def test_poc_l3_port_rif_port_restored(npu, poc_ports):
+    """After the port RIF is removed, the port is a member of the default VLAN again.
+
+    Runs right after the port RIF tests: checks that the first profile port's bridge port is a member of the
+    default VLAN.
+    """
     # Must run right after the RIF test (pytest keeps file order): its fixture
     # is already torn down, so the port should be back in the default VLAN.
     # poc_ports(n) returns the first n profile port indices;
@@ -290,6 +344,11 @@ def test_poc_l3_port_rif_port_restored(npu, poc_ports):
 
 
 def test_poc_l3_neighbor_nexthop_create_remove(npu, port_rif, neighbor_nexthop):
+    """An IPv4 neighbor and its next hop on a port RIF are created, read back and removed.
+
+    Creates a neighbor (NEIGHBOR_IP, NEIGHBOR_MAC) and an IP next hop on a port RIF, checks DST_MAC_ADDRESS, the
+    next hop TYPE and its ROUTER_INTERFACE_ID, then removes the next hop and the neighbor.
+    """
     # port_rif is listed before neighbor_nexthop so the RIF is torn down last.
     neighbor_key, nexthop_oid = neighbor_nexthop.create(port_rif, NEIGHBOR_IP, NEIGHBOR_MAC)
 
@@ -333,24 +392,49 @@ def _route_create_remove(npu, vrf, prefix):
 
 
 def test_poc_l3_route_ipv4_create_remove(npu, vrf):
+    """An IPv4 route to the CPU port reads back its packet action and next hop.
+
+    Creates ROUTE_V4 in a VRF with the CPU port as next hop and action FORWARD, reads PACKET_ACTION and
+    NEXT_HOP_ID, then removes the route.
+    """
     _route_create_remove(npu, vrf, ROUTE_V4)
 
 
 def test_poc_l3_route_ipv6_create_remove(npu, vrf):
+    """An IPv6 route to the CPU port reads back its packet action and next hop.
+
+    Creates ROUTE_V6 in a VRF with the CPU port as next hop and action FORWARD, reads PACKET_ACTION and
+    NEXT_HOP_ID, then removes the route.
+    """
     _route_create_remove(npu, vrf, ROUTE_V6)
 
 
 def test_poc_l3_route_ipv4_host_create_remove(npu, vrf):
+    """An IPv4 /32 host route to the CPU port reads back its packet action and next hop.
+
+    Creates ROUTE_V4_HOST in a VRF with the CPU port as next hop and action FORWARD, reads PACKET_ACTION and
+    NEXT_HOP_ID, then removes the route.
+    """
     # Edge case: /32 host route.
     _route_create_remove(npu, vrf, ROUTE_V4_HOST)
 
 
 def test_poc_l3_route_ipv6_host_create_remove(npu, vrf):
+    """An IPv6 /128 host route to the CPU port reads back its packet action and next hop.
+
+    Creates ROUTE_V6_HOST in a VRF with the CPU port as next hop and action FORWARD, reads PACKET_ACTION and
+    NEXT_HOP_ID, then removes the route.
+    """
     # Edge case: /128 host route.
     _route_create_remove(npu, vrf, ROUTE_V6_HOST)
 
 
 def test_poc_l3_nhg_create_remove(npu, port_rif, neighbor_nexthop, next_hop_group):
+    """A next hop group with two members reads back the group and next hop of each member.
+
+    Creates two neighbors and next hops on a port RIF, a next hop group and one member per next hop, reads
+    NEXT_HOP_GROUP_ID and NEXT_HOP_ID of each member, then removes the members and the group.
+    """
     # Fixture order matters for teardown: group and members first, then the
     # next hops and neighbors, then the RIF.
     _, nexthop_1 = neighbor_nexthop.create(port_rif, NEIGHBOR_IP, NEIGHBOR_MAC)
@@ -373,6 +457,11 @@ def test_poc_l3_nhg_create_remove(npu, port_rif, neighbor_nexthop, next_hop_grou
 
 
 def test_poc_l3_route_attr_update(npu, vrf):
+    """A route packet action set to DROP and back to FORWARD reads back each time.
+
+    Creates ROUTE_V4 with the CPU port as next hop and action FORWARD, sets DROP and reads it back, then sets
+    FORWARD and reads it back. The route is removed on exit.
+    """
     # Model: upstream test_route_update (without traffic). Full round trip:
     # set DROP and read it back, then restore FORWARD and read it back.
     npu.create_route(ROUTE_V4, vrf, _cpu_port_oid(npu), [PACKET_ACTION, FORWARD])
@@ -387,6 +476,11 @@ def test_poc_l3_route_attr_update(npu, vrf):
 
 
 def test_poc_l3_route_nexthop_change(npu, vrf, port_rif, neighbor_nexthop):
+    """A route next hop changed from one next hop to another reads back the new one.
+
+    Creates two next hops on a port RIF and ROUTE_V4 pointing at the first, reads NEXT_HOP_ID, sets it to the
+    second and reads it back. The route is removed on exit.
+    """
     # Same sequence as upstream test_route_update, but without packets (Level 1).
     # The route must be removed in the test: it uses the next hops that
     # neighbor_nexthop removes at teardown.
@@ -405,6 +499,11 @@ def test_poc_l3_route_nexthop_change(npu, vrf, port_rif, neighbor_nexthop):
 
 
 def test_poc_l3_vlan_rif_create_remove(npu, vlan_rif):
+    """A VLAN RIF reads back type VLAN and the VLAN it was created on.
+
+    Creates a VLAN and a VLAN RIF on it, reads SAI_ROUTER_INTERFACE_ATTR_TYPE and VLAN_ID. The RIF and then the
+    VLAN are removed on exit.
+    """
     # Create a VLAN and a VLAN RIF on it, read TYPE and VLAN_ID; the fixture
     # removes the RIF and then the VLAN. A member-less VLAN RIF is accepted on
     # saivs, saivpp and saivs-thrift.
@@ -414,6 +513,11 @@ def test_poc_l3_vlan_rif_create_remove(npu, vlan_rif):
 
 
 def test_poc_l3_ipv6_neighbor_create_remove(npu, port_rif, neighbor_nexthop):
+    """An IPv6 neighbor and its next hop on a port RIF are created, read back and removed.
+
+    Creates a neighbor (NEIGHBOR_IP_V6, NEIGHBOR_MAC) and an IP next hop on a port RIF, checks DST_MAC_ADDRESS,
+    then removes the next hop and the neighbor.
+    """
     # IPv6 neighbor on a port RIF: read DST_MAC_ADDRESS, then remove it.
     # The next hop is created too, as in the IPv4 test. Same MAC placeholder.
     neighbor_key, nexthop_oid = neighbor_nexthop.create(port_rif, NEIGHBOR_IP_V6, NEIGHBOR_MAC)
@@ -425,6 +529,11 @@ def test_poc_l3_ipv6_neighbor_create_remove(npu, port_rif, neighbor_nexthop):
 
 @pytest.mark.negative
 def test_poc_l3_route_duplicate_rejected(npu, vrf):
+    """Creating the same route twice fails with SAI_STATUS_ITEM_ALREADY_EXISTS.
+
+    Creates ROUTE_V4 in a VRF, creates it again with the same attributes and checks the status returned. The
+    route is removed on exit.
+    """
     # Adding the same route twice fails. saivs, saivpp and saivs-thrift all return
     # SAI_STATUS_ITEM_ALREADY_EXISTS, so the exact status is asserted. A target
     # that deviates is recorded in its profile under expected_gaps.
@@ -442,6 +551,11 @@ def test_poc_l3_route_duplicate_rejected(npu, vrf):
 
 @pytest.mark.negative
 def test_poc_l3_route_invalid_nexthop_rejected(npu, vrf):
+    """A route whose next hop is a VRF OID fails with SAI_STATUS_INVALID_PARAMETER.
+
+    Creates ROUTE_V4 with the VRF OID as SAI_ROUTE_ENTRY_ATTR_NEXT_HOP_ID, a type the attribute does not accept,
+    and checks the status returned. A route the target accepts is removed again.
+    """
     # The VRF OID is a well-formed, existing OID of a type that
     # SAI_ROUTE_ENTRY_ATTR_NEXT_HOP_ID does not accept (sairoute.h lists NEXT_HOP,
     # NEXT_HOP_GROUP, ROUTER_INTERFACE and PORT). All three targets return
@@ -459,6 +573,11 @@ def test_poc_l3_route_invalid_nexthop_rejected(npu, vrf):
 
 @pytest.mark.negative
 def test_poc_l3_nexthop_in_use_rejected(npu, vrf, port_rif, neighbor_nexthop):
+    """Removing a next hop that a route uses fails with SAI_STATUS_OBJECT_IN_USE.
+
+    Creates a neighbor and next hop on a port RIF and ROUTE_V4 pointing at the next hop, tries to remove the
+    next hop and checks the status. The route is removed on exit.
+    """
     _, nexthop_oid = neighbor_nexthop.create(port_rif, NEIGHBOR_IP, NEIGHBOR_MAC)
     npu.create_route(ROUTE_V4, vrf, nexthop_oid)
     try:
@@ -470,6 +589,11 @@ def test_poc_l3_nexthop_in_use_rejected(npu, vrf, port_rif, neighbor_nexthop):
 
 
 def test_poc_l3_route_ipv4_default_create_remove(npu):
+    """An IPv4 default route (0.0.0.0/0) to the CPU port reads back its packet action and next hop.
+
+    Creates ROUTE_V4_DEFAULT in its own VRF with the CPU port as next hop and action FORWARD, reads PACKET_ACTION
+    and NEXT_HOP_ID, then removes the route and the VRF without asserting the removes.
+    """
     # Edge case: 0.0.0.0/0 default route.
     # Placed LAST in the file: on saivpp, syncd stops responding after the
     # remove of this route, which would corrupt all subsequent tests. Putting
