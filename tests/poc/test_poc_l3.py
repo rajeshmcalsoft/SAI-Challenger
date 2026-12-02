@@ -328,19 +328,38 @@ def test_poc_l3_port_rif_remove(npu, vrf, poc_ports):
         assert_oid_removed(npu, SaiObjType.ROUTER_INTERFACE, rif.oid, rif.remove)
 
 
-def test_poc_l3_port_rif_port_restored(npu, poc_ports):
-    """After the port RIF is removed, the port is a member of the default VLAN again.
+def test_poc_l3_port_rif_port_restored(npu, vrf, poc_ports):
+    """After the port RIF is removed, the port_rif_ctx restore step makes the port a bridged default-VLAN member.
 
-    Runs right after the port RIF tests: checks that the first profile port's bridge port is a member of the
-    default VLAN.
+    SAI does not restore the port by itself; port_rif_ctx re-creates the bridge port and VLAN member on exit.
+    Makes the first profile port a routed port with port_rif_ctx and checks it left the default VLAN. After the
+    context exits, reads back what the restore step created: an enabled bridge port of type PORT on the 802.1Q
+    bridge, an untagged default-VLAN member for it, and PORT_VLAN_ID set to the default VLAN id.
     """
-    # Must run right after the RIF test (pytest keeps file order): its fixture
-    # is already torn down, so the port should be back in the default VLAN.
     # poc_ports(n) returns the first n profile port indices;
     # get_vlan_member() returns None if the bridge port is not a member.
     port_idx = poc_ports(1)[0]
+    old_bp_oid = npu.dot1q_bp_oids[port_idx]
+
+    with port_rif_ctx(npu, vrf, port_idx) as rif:
+        # Positive control: the port really left the default VLAN
+        assert npu.get_vlan_member(npu.default_vlan_oid, old_bp_oid) is None
+    port_oid = rif.port
+
+    # The exit step creates a new bridge port and stores its OID in npu.dot1q_bp_oids
     bp_oid = npu.dot1q_bp_oids[port_idx]
-    assert npu.get_vlan_member(npu.default_vlan_oid, bp_oid) is not None
+    bridge_ports = npu.get(npu.dot1q_br_oid, ["SAI_BRIDGE_ATTR_PORT_LIST"]).to_list()
+    assert bp_oid in bridge_ports
+    assert npu.get(bp_oid, ["SAI_BRIDGE_PORT_ATTR_TYPE"]).value() == "SAI_BRIDGE_PORT_TYPE_PORT"
+    assert npu.get(bp_oid, ["SAI_BRIDGE_PORT_ATTR_PORT_ID"]).oid() == port_oid
+    assert npu.get(bp_oid, ["SAI_BRIDGE_PORT_ATTR_ADMIN_STATE"]).value() == "true"
+
+    vlan_member_oid = npu.get_vlan_member(npu.default_vlan_oid, bp_oid)
+    assert vlan_member_oid is not None
+    tagging_mode = npu.get(vlan_member_oid, ["SAI_VLAN_MEMBER_ATTR_VLAN_TAGGING_MODE"]).value()
+    assert tagging_mode == "SAI_VLAN_TAGGING_MODE_UNTAGGED"
+
+    assert npu.get(port_oid, ["SAI_PORT_ATTR_PORT_VLAN_ID"]).value() == npu.default_vlan_id
 
 
 def test_poc_l3_neighbor_nexthop_create_remove(npu, port_rif, neighbor_nexthop):

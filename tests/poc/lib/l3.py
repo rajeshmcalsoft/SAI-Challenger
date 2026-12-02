@@ -92,7 +92,9 @@ def port_rif_ctx(npu, vrf_oid, port_idx, attrs=()):
         npu.remove_vlan_member(npu.default_vlan_oid, bp_oid)
         vlan_member_removed = True
 
-        npu.remove(bp_oid)
+        # saibridge.h (SAI_BRIDGE_PORT_ATTR_ADMIN_STATE): set admin state false,
+        # flush the FDB entries, then remove. npu.remove_bridge_port does these steps.
+        npu.remove_bridge_port(bp_oid)
         bridge_port_removed = True
 
         create_attrs = [
