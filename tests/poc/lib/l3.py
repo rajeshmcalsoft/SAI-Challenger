@@ -176,9 +176,15 @@ def neighbor_nexthop(npu):
     """
     Helper object for neighbors and next hops on a RIF:
 
+      neighbor_nexthop.create_neighbor(rif_oid, ip, mac, attrs=()) -> neighbor_key
+          Creates a neighbor entry for `ip` on the RIF with DST_MAC_ADDRESS `mac`
+          and any extra attributes in `attrs` (flat [name, value, ...] list).
+      neighbor_nexthop.create_nexthop(rif_oid, ip, attrs=()) -> nexthop_oid
+          Creates an IP next hop for `ip` on the RIF, plus any extra attributes.
       neighbor_nexthop.create(rif_oid, ip, mac) -> (neighbor_key, nexthop_oid)
-          Creates a neighbor entry, then a next hop for `ip` on the RIF.
-          Can be called more than once per test (e.g. two next hops on one RIF).
+          create_neighbor() then create_nexthop(). Kept for tests that are not
+          refined yet; to be removed once no test uses it.
+      All can be called more than once per test (e.g. two next hops on one RIF).
       neighbor_nexthop.remove(handle, do_assert=True) -> status
           Removes a neighbor key or next hop OID that was created here. The
           handle is forgotten only if the removal succeeded, so a rejected
@@ -197,21 +203,31 @@ def neighbor_nexthop(npu):
     """
     created = []  # handles in creation order: neighbor keys and next hop OIDs
 
-    def create(rif_oid, ip, mac):
+    def create_neighbor(rif_oid, ip, mac, attrs=()):
+        # `attrs` is a flat [name, value, ...] list of extra neighbor create attributes
         neighbor_key = npu._neighbor_entry_key(rif_oid, ip)
-        npu.create(neighbor_key, ["SAI_NEIGHBOR_ENTRY_ATTR_DST_MAC_ADDRESS", mac])
+        create_attrs = ["SAI_NEIGHBOR_ENTRY_ATTR_DST_MAC_ADDRESS", mac] + list(attrs)
+        status, _ = npu.create(neighbor_key, create_attrs, False)
+        assert status == "SAI_STATUS_SUCCESS", f"neighbor create with {create_attrs}: {status}"
         created.append(neighbor_key)
+        return neighbor_key
 
-        nexthop_oid = npu.create(
-            SaiObjType.NEXT_HOP,
-            [
-                "SAI_NEXT_HOP_ATTR_TYPE", "SAI_NEXT_HOP_TYPE_IP",
-                "SAI_NEXT_HOP_ATTR_IP", ip,
-                "SAI_NEXT_HOP_ATTR_ROUTER_INTERFACE_ID", rif_oid,
-            ],
-        )
+    def create_nexthop(rif_oid, ip, attrs=()):
+        # `attrs` is a flat [name, value, ...] list of extra next hop create attributes
+        create_attrs = [
+            "SAI_NEXT_HOP_ATTR_TYPE", "SAI_NEXT_HOP_TYPE_IP",
+            "SAI_NEXT_HOP_ATTR_IP", ip,
+            "SAI_NEXT_HOP_ATTR_ROUTER_INTERFACE_ID", rif_oid,
+        ] + list(attrs)
+        # npu.create(..., False) returns (status, vid); the vid is not valid unless SUCCESS
+        status, nexthop_oid = npu.create(SaiObjType.NEXT_HOP, create_attrs, False)
+        assert status == "SAI_STATUS_SUCCESS", f"next hop create with {create_attrs}: {status}"
         created.append(nexthop_oid)
-        return neighbor_key, nexthop_oid
+        return nexthop_oid
+
+    def create(rif_oid, ip, mac):
+        # Kept for tests not yet refined; remove once none use it
+        return create_neighbor(rif_oid, ip, mac), create_nexthop(rif_oid, ip)
 
     def remove(handle, do_assert=True):
         status = npu.remove(handle, do_assert)
@@ -220,7 +236,9 @@ def neighbor_nexthop(npu):
         return status
 
     try:
-        yield SimpleNamespace(create=create, remove=remove)
+        yield SimpleNamespace(
+            create_neighbor=create_neighbor, create_nexthop=create_nexthop, create=create, remove=remove
+        )
     finally:
         _remove_all(npu, created)
 

@@ -362,26 +362,203 @@ def test_poc_l3_port_rif_port_restored(npu, vrf, poc_ports):
     assert npu.get(port_oid, ["SAI_PORT_ATTR_PORT_VLAN_ID"]).value() == npu.default_vlan_id
 
 
-def test_poc_l3_neighbor_nexthop_create_remove(npu, port_rif, neighbor_nexthop):
-    """An IPv4 neighbor and its next hop on a port RIF are created, read back and removed.
+# IP address families of the neighbor and next hop tests
+IP_FAMILIES = [
+    pytest.param(NEIGHBOR_IP, id="v4"),
+    pytest.param(NEIGHBOR_IP_V6, id="v6"),
+]
 
-    Creates a neighbor (NEIGHBOR_IP, NEIGHBOR_MAC) and an IP next hop on a port RIF, checks DST_MAC_ADDRESS, the
-    next hop TYPE and its ROUTER_INTERFACE_ID, then removes the next hop and the neighbor.
+NEIGHBOR_DST_MAC = "SAI_NEIGHBOR_ENTRY_ATTR_DST_MAC_ADDRESS"
+MAC_PLACEHOLDER = "00:00:00:00:00:00"
+
+
+@pytest.mark.parametrize("ip", IP_FAMILIES)
+def test_poc_l3_neighbor_create_attrs(npu, port_rif, neighbor_nexthop, ip):
+    """A neighbor reads back DST_MAC_ADDRESS as created.
+
+    Creates a neighbor (ip, NEIGHBOR_MAC) on a port RIF with only DST_MAC_ADDRESS (MANDATORY_ON_CREATE), reads
+    it back and compares it with NEIGHBOR_MAC.
     """
     # port_rif is listed before neighbor_nexthop so the RIF is torn down last.
-    neighbor_key, nexthop_oid = neighbor_nexthop.create(port_rif, NEIGHBOR_IP, NEIGHBOR_MAC)
+    # Keys are read with the two-element form, as in upstream test_route.py:
+    # the second element is a placeholder of the attribute's type.
+    # IP_ADDR_FAMILY (READ_ONLY) is not read: a get of it stops syncd on some
+    # targets (see refined_tests.md test 5).
+    key = neighbor_nexthop.create_neighbor(port_rif, ip, NEIGHBOR_MAC)
+    got = npu.get(key, [NEIGHBOR_DST_MAC, MAC_PLACEHOLDER]).value()
+    assert got.lower() == NEIGHBOR_MAC.lower(), f"{NEIGHBOR_DST_MAC}: created with {NEIGHBOR_MAC!r}, read back {got!r}"
 
-    # Keys are read with the two-element form, as in upstream test_route.py.
-    # The second element is a placeholder of the attribute's type (a MAC here).
-    mac = npu.get(neighbor_key, ["SAI_NEIGHBOR_ENTRY_ATTR_DST_MAC_ADDRESS", "00:00:00:00:00:00"]).value()
-    assert mac.lower() == NEIGHBOR_MAC
 
-    assert npu.get(nexthop_oid, ["SAI_NEXT_HOP_ATTR_TYPE"]).value() == "SAI_NEXT_HOP_TYPE_IP"
-    assert npu.get(nexthop_oid, ["SAI_NEXT_HOP_ATTR_ROUTER_INTERFACE_ID"]).oid() == port_rif
+# Neighbor attributes with a fixed default in the SAI spec (saineighbor.h,
+# @default). ENCAP_INDEX (@default internal) has no fixed value and
+# ENCAP_IMPOSE_INDEX is @deprecated, so both are left out. The third element is
+# a placeholder of the attribute's type for the get.
+NEIGHBOR_DEFAULTS = [
+    pytest.param("SAI_NEIGHBOR_ENTRY_ATTR_PACKET_ACTION", FORWARD, "", id="packet_action"),
+    pytest.param("SAI_NEIGHBOR_ENTRY_ATTR_USER_TRAP_ID", "oid:0x0", "oid:0x0", id="user_trap_id"),
+    pytest.param("SAI_NEIGHBOR_ENTRY_ATTR_NO_HOST_ROUTE", "false", "true", id="no_host_route"),
+    pytest.param("SAI_NEIGHBOR_ENTRY_ATTR_META_DATA", "0", "0", id="meta_data"),
+    pytest.param("SAI_NEIGHBOR_ENTRY_ATTR_COUNTER_ID", "oid:0x0", "oid:0x0", id="counter_id"),
+    pytest.param("SAI_NEIGHBOR_ENTRY_ATTR_IS_LOCAL", "true", "false", id="is_local"),
+]
 
-    # The next hop uses the neighbor, so it is removed first
-    neighbor_nexthop.remove(nexthop_oid)
-    neighbor_nexthop.remove(neighbor_key)
+
+@pytest.mark.parametrize("ip", IP_FAMILIES)
+@pytest.mark.parametrize("attr, expected, placeholder", NEIGHBOR_DEFAULTS)
+def test_poc_l3_neighbor_default_attrs(npu, port_rif, neighbor_nexthop, attr, expected, placeholder, ip):
+    """A new neighbor reports the SAI default for the attribute under test.
+
+    Creates a neighbor on a port RIF with only DST_MAC_ADDRESS, reads the attribute and compares it with its SAI
+    default (saineighbor.h).
+    """
+    # One item per attribute and family, so a target that cannot read one of
+    # them is recorded in its profile under expected_gaps for that item only.
+    key = neighbor_nexthop.create_neighbor(port_rif, ip, NEIGHBOR_MAC)
+    got = npu.get(key, [attr, placeholder]).value()
+    assert got.lower() == expected.lower(), f"{attr}: got {got!r}, SAI default is {expected!r}"
+
+
+# A value for CREATE_AND_SET neighbor attributes that differs from the value
+# the neighbor has before (DST_MAC_ADDRESS: NEIGHBOR_MAC, which the tests create
+# it with; the others: their saineighbor.h @default), so reading it back proves
+# the set or create took effect. Left out: USER_TRAP_ID and COUNTER_ID (need a
+# trap or counter object), META_DATA (valid range comes from
+# SAI_SWITCH_ATTR_NEIGHBOR_DST_USER_META_DATA_RANGE), IS_LOCAL (false is for
+# remote neighbors in VOQ systems), ENCAP_INDEX and ENCAP_IMPOSE_INDEX.
+NEIGHBOR_NON_DEFAULTS = [
+    pytest.param(NEIGHBOR_DST_MAC, NEIGHBOR_MAC_2, MAC_PLACEHOLDER, id="dst_mac"),
+    pytest.param("SAI_NEIGHBOR_ENTRY_ATTR_PACKET_ACTION", DROP, "", id="packet_action"),
+    pytest.param("SAI_NEIGHBOR_ENTRY_ATTR_NO_HOST_ROUTE", "true", "false", id="no_host_route"),
+]
+
+
+@pytest.mark.parametrize("ip", IP_FAMILIES)
+@pytest.mark.parametrize("attr, value, placeholder", NEIGHBOR_NON_DEFAULTS)
+def test_poc_l3_neighbor_set_readback(npu, port_rif, neighbor_nexthop, attr, value, placeholder, ip):
+    """A neighbor attribute set to a new value reads back as set.
+
+    Creates a neighbor on a port RIF with only DST_MAC_ADDRESS (NEIGHBOR_MAC), sets the attribute under test to a
+    value that differs from its current one, checks the set returns SAI_STATUS_SUCCESS and reads it back.
+    """
+    assert NEIGHBOR_MAC_2.lower() != NEIGHBOR_MAC.lower(), "the set DST_MAC must differ from the created one"
+    key = neighbor_nexthop.create_neighbor(port_rif, ip, NEIGHBOR_MAC)
+
+    status = npu.set(key, [attr, value], False)
+    assert status == SUCCESS, f"set {attr}={value!r}: {status}"
+
+    got = npu.get(key, [attr, placeholder]).value()
+    assert got.lower() == value.lower(), f"{attr}: set {value!r}, read back {got!r}"
+
+
+@pytest.mark.parametrize("ip", IP_FAMILIES)
+@pytest.mark.parametrize("attr, value, placeholder", NEIGHBOR_NON_DEFAULTS)
+def test_poc_l3_neighbor_create_with_attrs(npu, port_rif, neighbor_nexthop, attr, value, placeholder, ip):
+    """A neighbor created with the attributes of NEIGHBOR_NON_DEFAULTS reads back the attribute under test.
+
+    Creates a neighbor on a port RIF with DST_MAC_ADDRESS NEIGHBOR_MAC_2, PACKET_ACTION DROP and NO_HOST_ROUTE
+    true, then reads the attribute under test back and compares it with the value used at create.
+    """
+    values = {p.values[0]: p.values[1] for p in NEIGHBOR_NON_DEFAULTS}
+    mac = values.pop(NEIGHBOR_DST_MAC)
+    extra = [item for pair in values.items() for item in pair]
+
+    key = neighbor_nexthop.create_neighbor(port_rif, ip, mac, extra)
+    got = npu.get(key, [attr, placeholder]).value()
+    assert got.lower() == value.lower(), f"{attr}: created with {value!r}, read back {got!r}"
+
+
+@pytest.mark.parametrize("ip", IP_FAMILIES)
+def test_poc_l3_neighbor_remove(npu, port_rif, neighbor_nexthop, ip):
+    """A removed neighbor can no longer be read.
+
+    Creates a neighbor on a port RIF, checks a get of DST_MAC_ADDRESS returns SAI_STATUS_SUCCESS, removes the
+    neighbor and checks the same get no longer returns SAI_STATUS_SUCCESS.
+    """
+    # A neighbor is a key object (no OID), so it is not listed by OID; a get on
+    # its key is used instead. Positive control: the get works before the remove.
+    key = neighbor_nexthop.create_neighbor(port_rif, ip, NEIGHBOR_MAC)
+    status, _ = npu.get(key, [NEIGHBOR_DST_MAC, MAC_PLACEHOLDER], False)
+    assert status == SUCCESS, f"get before remove: {status}"
+
+    neighbor_nexthop.remove(key)
+
+    status, _ = npu.get(key, [NEIGHBOR_DST_MAC, MAC_PLACEHOLDER], False)
+    assert status != SUCCESS, "get of the removed neighbor still returns SAI_STATUS_SUCCESS"
+
+
+@pytest.mark.parametrize("ip", IP_FAMILIES)
+@pytest.mark.parametrize("attr", ["type", "ip", "rif_id"])
+def test_poc_l3_nexthop_create_attrs(npu, port_rif, neighbor_nexthop, attr, ip):
+    """An IP next hop reads back the mandatory attribute under test as created.
+
+    Creates an IP next hop (TYPE IP, ip, the port RIF) with only its mandatory attributes and no neighbor, then
+    reads TYPE, IP or ROUTER_INTERFACE_ID and compares it with the value used at create.
+    """
+    # TYPE, IP and ROUTER_INTERFACE_ID are MANDATORY_ON_CREATE | CREATE_ONLY for
+    # TYPE_IP (sainexthop.h). The spec does not require a neighbor for the next
+    # hop's IP, so none is created.
+    nexthop_oid = neighbor_nexthop.create_nexthop(port_rif, ip)
+    name, expected = {
+        "type": ("SAI_NEXT_HOP_ATTR_TYPE", "SAI_NEXT_HOP_TYPE_IP"),
+        "ip": ("SAI_NEXT_HOP_ATTR_IP", ip),
+        "rif_id": ("SAI_NEXT_HOP_ATTR_ROUTER_INTERFACE_ID", port_rif),
+    }[attr]
+    got = npu.get(nexthop_oid, [name]).value()
+    assert got.lower() == expected.lower(), f"{name}: created with {expected!r}, read back {got!r}"
+
+
+# Attributes of an IP next hop with a fixed default in the SAI spec
+# (sainexthop.h, @default). The tunnel, SRv6 and MPLS attributes are left out:
+# they are mandatory or @validonly for those next hop types, not TYPE_IP.
+NEXTHOP_DEFAULTS = [
+    pytest.param("SAI_NEXT_HOP_ATTR_COUNTER_ID", "oid:0x0", id="counter_id"),
+    pytest.param("SAI_NEXT_HOP_ATTR_DISABLE_DECREMENT_TTL", "false", id="disable_decrement_ttl"),
+]
+
+
+@pytest.mark.parametrize("ip", IP_FAMILIES)
+@pytest.mark.parametrize("attr, expected", NEXTHOP_DEFAULTS)
+def test_poc_l3_nexthop_default_attrs(npu, port_rif, neighbor_nexthop, attr, expected, ip):
+    """A new IP next hop reports the SAI default for the attribute under test.
+
+    Creates an IP next hop with only its mandatory attributes, reads the attribute and compares it with its SAI
+    default (sainexthop.h).
+    """
+    nexthop_oid = neighbor_nexthop.create_nexthop(port_rif, ip)
+    got = npu.get(nexthop_oid, [attr]).value()
+    assert got.lower() == expected.lower(), f"{attr}: got {got!r}, SAI default is {expected!r}"
+
+
+@pytest.mark.parametrize("ip", IP_FAMILIES)
+def test_poc_l3_nexthop_set_readback(npu, port_rif, neighbor_nexthop, ip):
+    """DISABLE_DECREMENT_TTL set to true on an IP next hop reads back as true.
+
+    Creates an IP next hop with only its mandatory attributes, sets DISABLE_DECREMENT_TTL to true (@default false),
+    checks the set returns SAI_STATUS_SUCCESS and reads it back.
+    """
+    # The only CREATE_AND_SET attribute of an IP next hop that can be set
+    # without another object (COUNTER_ID needs a counter).
+    attr = "SAI_NEXT_HOP_ATTR_DISABLE_DECREMENT_TTL"
+    nexthop_oid = neighbor_nexthop.create_nexthop(port_rif, ip)
+
+    status = npu.set(nexthop_oid, [attr, "true"], False)
+    assert status == SUCCESS, f"set {attr}=true: {status}"
+
+    got = npu.get(nexthop_oid, [attr, "false"]).value()
+    assert got.lower() == "true", f"{attr}: set 'true', read back {got!r}"
+
+
+@pytest.mark.parametrize("ip", IP_FAMILIES)
+def test_poc_l3_nexthop_remove(npu, port_rif, neighbor_nexthop, ip):
+    """A removed next hop is no longer reported by the switch.
+
+    Creates an IP next hop on a port RIF, checks its OID is listed, removes it and checks the OID is no longer
+    listed.
+    """
+    # Its own test, so a target that cannot list objects is recorded for this
+    # check only.
+    nexthop_oid = neighbor_nexthop.create_nexthop(port_rif, ip)
+    assert_oid_removed(npu, SaiObjType.NEXT_HOP, nexthop_oid, lambda: neighbor_nexthop.remove(nexthop_oid))
 
 
 def _cpu_port_oid(npu):
@@ -529,21 +706,6 @@ def test_poc_l3_vlan_rif_create_remove(npu, vlan_rif):
     rif_type = npu.get(vlan_rif.rif, ["SAI_ROUTER_INTERFACE_ATTR_TYPE"]).value()
     assert rif_type == "SAI_ROUTER_INTERFACE_TYPE_VLAN"
     assert npu.get(vlan_rif.rif, ["SAI_ROUTER_INTERFACE_ATTR_VLAN_ID"]).oid() == vlan_rif.vlan
-
-
-def test_poc_l3_ipv6_neighbor_create_remove(npu, port_rif, neighbor_nexthop):
-    """An IPv6 neighbor and its next hop on a port RIF are created, read back and removed.
-
-    Creates a neighbor (NEIGHBOR_IP_V6, NEIGHBOR_MAC) and an IP next hop on a port RIF, checks DST_MAC_ADDRESS,
-    then removes the next hop and the neighbor.
-    """
-    # IPv6 neighbor on a port RIF: read DST_MAC_ADDRESS, then remove it.
-    # The next hop is created too, as in the IPv4 test. Same MAC placeholder.
-    neighbor_key, nexthop_oid = neighbor_nexthop.create(port_rif, NEIGHBOR_IP_V6, NEIGHBOR_MAC)
-    mac = npu.get(neighbor_key, ["SAI_NEIGHBOR_ENTRY_ATTR_DST_MAC_ADDRESS", "00:00:00:00:00:00"]).value()
-    assert mac.lower() == NEIGHBOR_MAC
-    neighbor_nexthop.remove(nexthop_oid)
-    neighbor_nexthop.remove(neighbor_key)
 
 
 @pytest.mark.negative

@@ -9,6 +9,8 @@
     "test_poc_l3_vrf_default_attrs[*]": "Get of a never-set virtual router attribute returns SAI_STATUS_NOT_IMPLEMENTED",
     "test_poc_l3_port_rif_default_attrs[*]": "Get of a never-set router interface attribute returns SAI_STATUS_NOT_IMPLEMENTED",
     "test_poc_l3_port_rif_src_mac_default_from_vrf": "Get of the never-set router interface SRC_MAC_ADDRESS (default: the VRF SRC_MAC_ADDRESS) returns SAI_STATUS_NOT_IMPLEMENTED",
+    "test_poc_l3_neighbor_default_attrs[*]": "Get of a never-set neighbor entry attribute returns SAI_STATUS_NOT_IMPLEMENTED",
+    "test_poc_l3_nexthop_default_attrs[*]": "Get of a never-set next hop attribute returns SAI_STATUS_NOT_IMPLEMENTED",
     "test_poc_l2_vlan_invalid_id_rejected[0]": "Target accepts VLAN ID 0",
     "test_poc_l2_vlan_invalid_id_rejected[4095]": "Target accepts VLAN ID 4095",
     "test_poc_l2_vlan_invalid_id_rejected[4096]": "Target accepts VLAN ID 4096",
