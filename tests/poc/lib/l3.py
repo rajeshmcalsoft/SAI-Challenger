@@ -4,8 +4,9 @@ Track B (L3 unicast routing) fixtures.
 Each fixture creates what a test needs, hands it over, and undoes it in
 reverse order afterwards, even if the test fails. The SAI calls are copied
 from upstream: tests/ut/test_vrf_ut.py (VRF), tests/test_vrf.py::test_rif_create_remove
-(port RIF), tests/native/test_route.py::test_route_update (neighbor, next hop)
-and tests/native/test_route.py::TestSviNeighbor (VLAN RIF).
+(port RIF), tests/native/test_route.py::test_route_update (neighbor, next hop),
+tests/native/test_route.py::TestSviNeighbor (VLAN RIF) and
+tests/test_dc_t1.py::test_basic_route (route).
 """
 
 from contextlib import contextmanager
@@ -287,5 +288,49 @@ def next_hop_group(npu, neighbor_nexthop):
 
     try:
         yield SimpleNamespace(create=create, add_member=add_member, remove=remove)
+    finally:
+        _remove_all(npu, created)
+
+
+@pytest.fixture
+def route(npu, next_hop_group):
+    """
+    Helper object for route entries:
+
+      route.create(vrf_oid, prefix, attrs=()) -> route_key
+          Creates a route entry for `prefix` in the VRF with the attributes in
+          `attrs` (flat [name, value, ...] list; all route attributes are
+          optional in sairoute.h). Asserts SAI_STATUS_SUCCESS.
+      route.remove(route_key, do_assert=True) -> status
+          Removes a route created here. The key is forgotten only if the
+          removal succeeded, so a rejected removal is still cleaned up at
+          teardown.
+
+    Teardown removes whatever routes are left, even if the test fails. It
+    depends on `next_hop_group` (which depends on `neighbor_nexthop`) only so
+    that pytest tears this fixture down first: a route can reference a next
+    hop, a next hop group or a RIF, so it must go before them. The VRF and RIF
+    fixtures must be listed before this one in the test arguments so that they
+    are torn down after it.
+    """
+    created = []  # route keys in creation order
+
+    def create(vrf_oid, prefix, attrs=()):
+        route_key = npu._route_entry_key(vrf_oid, prefix)
+        create_attrs = list(attrs)
+        # A copy goes to the client: it rewrites list items in place.
+        status, _ = npu.create(route_key, list(create_attrs), False)
+        assert status == "SAI_STATUS_SUCCESS", f"route {prefix} create with {create_attrs}: {status}"
+        created.append(route_key)
+        return route_key
+
+    def remove(route_key, do_assert=True):
+        status = npu.remove(route_key, do_assert)
+        if status == "SAI_STATUS_SUCCESS":
+            created.remove(route_key)
+        return status
+
+    try:
+        yield SimpleNamespace(create=create, remove=remove)
     finally:
         _remove_all(npu, created)

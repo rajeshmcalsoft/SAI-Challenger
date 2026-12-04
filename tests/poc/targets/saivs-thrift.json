@@ -13,6 +13,7 @@
     "test_poc_l3_port_rif_remove": "Removal check cannot run: the SAI-Challenger thrift client does not implement get_object_key (returns {}), so the RIF is not listed even before remove; client gap, not a target deviation",
     "test_poc_l3_neighbor_default_attrs[*]": "Get of a never-set neighbor entry attribute returns no value; the thrift client reports 'operation failed!' without a status",
     "test_poc_l3_nexthop_default_attrs[*]": "Get of a never-set next hop attribute returns SAI_STATUS_NOT_IMPLEMENTED",
+    "test_poc_l3_route_default_attrs[*]": "Get of a never-set route entry attribute returns no value; the thrift client reports 'operation failed!' without a status (the same get with do_assert=False returns SAI_STATUS_NOT_IMPLEMENTED)",
     "test_poc_l3_nexthop_remove[*]": "Removal check cannot run: the SAI-Challenger thrift client does not implement get_object_key (returns {}), so the next hop is not listed even before remove; client gap, not a target deviation",
     "test_poc_l2_vlan_invalid_id_rejected[0]": "Target accepts VLAN ID 0",
     "test_poc_l2_vlan_invalid_id_rejected[4095]": "Target accepts VLAN ID 4095",

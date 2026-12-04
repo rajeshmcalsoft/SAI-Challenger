@@ -11,6 +11,7 @@ from .lib.l3 import (
     next_hop_group,  # noqa: F401  (pytest fixture)
     port_rif,  # noqa: F401  (pytest fixture)
     port_rif_ctx,
+    route,  # noqa: F401  (pytest fixture)
     vlan_rif,  # noqa: F401  (pytest fixture)
     vrf,  # noqa: F401  (pytest fixture)
 )
@@ -572,58 +573,105 @@ def _status(result):
     return result[0] if isinstance(result, tuple) else result
 
 
-def _route_create_remove(npu, vrf, prefix):
-    # Same call pattern as upstream test_dc_t1.py::test_basic_route: a route whose
-    # next hop is the CPU port, with an explicit packet action.
+# Prefixes of the route tests: subnet and host route, IPv4 and IPv6
+ROUTE_PREFIXES = [
+    pytest.param(ROUTE_V4, id="v4"),
+    pytest.param(ROUTE_V6, id="v6"),
+    pytest.param(ROUTE_V4_HOST, id="v4_host"),
+    pytest.param(ROUTE_V6_HOST, id="v6_host"),
+]
+
+
+@pytest.mark.parametrize("prefix", ROUTE_PREFIXES)
+@pytest.mark.parametrize("attr", ["next_hop_id", "packet_action"])
+def test_poc_l3_route_create_attrs(npu, vrf, route, attr, prefix):
+    """A route to the CPU port reads back NEXT_HOP_ID and PACKET_ACTION as created.
+
+    Creates the route in a VRF with NEXT_HOP_ID the CPU port and PACKET_ACTION FORWARD, reads the attribute under
+    test and compares it with the value used at create.
+    """
+    # Same call pattern as upstream test_dc_t1.py::test_basic_route: an IP2ME
+    # route (next hop the CPU port, sairoute.h) with an explicit packet action.
+    # Non-default packet actions are checked in test_poc_l3_route_create_with_attrs.
     cpu_port_oid = _cpu_port_oid(npu)
-    npu.create_route(prefix, vrf, cpu_port_oid, [PACKET_ACTION, FORWARD])
-    try:
-        route_key = npu._route_entry_key(vrf, prefix)
-        action = npu.get(route_key, [PACKET_ACTION, ""]).value()
-        assert action == FORWARD
-        next_hop = npu.get(route_key, [NEXT_HOP_ID, "oid:0x0"]).oid()
-        assert next_hop == cpu_port_oid
-    finally:
-        npu.remove_route(prefix, vrf)
+    key = route.create(vrf, prefix, [NEXT_HOP_ID, cpu_port_oid, PACKET_ACTION, FORWARD])
+    name, expected, placeholder = {
+        "next_hop_id": (NEXT_HOP_ID, cpu_port_oid, "oid:0x0"),
+        "packet_action": (PACKET_ACTION, FORWARD, ""),
+    }[attr]
+    got = npu.get(key, [name, placeholder]).value()
+    assert got.lower() == expected.lower(), f"{name}: created with {expected!r}, read back {got!r}"
 
 
-def test_poc_l3_route_ipv4_create_remove(npu, vrf):
-    """An IPv4 route to the CPU port reads back its packet action and next hop.
+# Route attributes with a fixed default in the SAI spec (sairoute.h,
+# @default). NEXT_HOP_ID (@default SAI_NULL_OBJECT_ID) is left out: the route
+# here is created with it, and a route without a next hop is a separate case.
+# The third element is a placeholder of the attribute's type for the get.
+ROUTE_DEFAULTS = [
+    pytest.param(PACKET_ACTION, FORWARD, "", id="packet_action"),
+    pytest.param("SAI_ROUTE_ENTRY_ATTR_USER_TRAP_ID", "oid:0x0", "oid:0x0", id="user_trap_id"),
+    pytest.param("SAI_ROUTE_ENTRY_ATTR_META_DATA", "0", "0", id="meta_data"),
+    pytest.param("SAI_ROUTE_ENTRY_ATTR_COUNTER_ID", "oid:0x0", "oid:0x0", id="counter_id"),
+    pytest.param("SAI_ROUTE_ENTRY_ATTR_PREFIX_AGG_ID", "0", "0", id="prefix_agg_id"),
+]
 
-    Creates ROUTE_V4 in a VRF with the CPU port as next hop and action FORWARD, reads PACKET_ACTION and
-    NEXT_HOP_ID, then removes the route.
+
+@pytest.mark.parametrize("prefix", ROUTE_PREFIXES)
+@pytest.mark.parametrize("attr, expected, placeholder", ROUTE_DEFAULTS)
+def test_poc_l3_route_default_attrs(npu, vrf, route, attr, expected, placeholder, prefix):
+    """A new route reports the SAI default for the attribute under test.
+
+    Creates the route in a VRF with only NEXT_HOP_ID (the CPU port), reads the attribute and compares it with its
+    SAI default (sairoute.h).
     """
-    _route_create_remove(npu, vrf, ROUTE_V4)
+    # One item per attribute and prefix, so a target that cannot read one of
+    # them is recorded in its profile under expected_gaps for that item only.
+    # IP_ADDR_FAMILY (READ_ONLY) is not read: a get of the same attribute on a
+    # neighbor stops syncd on some targets (see refined_tests.md test 5).
+    key = route.create(vrf, prefix, [NEXT_HOP_ID, _cpu_port_oid(npu)])
+    got = npu.get(key, [attr, placeholder]).value()
+    assert got.lower() == expected.lower(), f"{attr}: got {got!r}, SAI default is {expected!r}"
 
 
-def test_poc_l3_route_ipv6_create_remove(npu, vrf):
-    """An IPv6 route to the CPU port reads back its packet action and next hop.
+@pytest.mark.parametrize("prefix", ROUTE_PREFIXES)
+@pytest.mark.parametrize("action", [pytest.param(DROP, id="drop"), pytest.param(TRAP, id="trap")])
+def test_poc_l3_route_create_with_attrs(npu, vrf, route, action, prefix):
+    """A route created with a non-default PACKET_ACTION reads it back as created.
 
-    Creates ROUTE_V6 in a VRF with the CPU port as next hop and action FORWARD, reads PACKET_ACTION and
-    NEXT_HOP_ID, then removes the route.
+    Creates the route in a VRF with NEXT_HOP_ID the CPU port and PACKET_ACTION DROP or TRAP (@default FORWARD),
+    then reads PACKET_ACTION back.
     """
-    _route_create_remove(npu, vrf, ROUTE_V6)
+    # The next hop is kept so only PACKET_ACTION differs from
+    # test_poc_l3_route_create_attrs; sairoute.h says it is not effective for
+    # DROP or TRAP, but it is still a valid attribute. Left out: META_DATA
+    # (valid range comes from SAI_SWITCH_ATTR_ROUTE_DST_USER_META_DATA_RANGE),
+    # USER_TRAP_ID and COUNTER_ID (need a trap or counter object), PREFIX_AGG_ID
+    # (SRv6 VPN). Setting PACKET_ACTION and NEXT_HOP_ID on an existing route is
+    # covered by test_poc_l3_route_attr_update and test_poc_l3_route_nexthop_change.
+    key = route.create(vrf, prefix, [NEXT_HOP_ID, _cpu_port_oid(npu), PACKET_ACTION, action])
+    got = npu.get(key, [PACKET_ACTION, ""]).value()
+    assert got == action, f"{PACKET_ACTION}: created with {action!r}, read back {got!r}"
 
 
-def test_poc_l3_route_ipv4_host_create_remove(npu, vrf):
-    """An IPv4 /32 host route to the CPU port reads back its packet action and next hop.
+@pytest.mark.parametrize("prefix", ROUTE_PREFIXES)
+def test_poc_l3_route_remove(npu, vrf, route, prefix):
+    """A removed route can no longer be read.
 
-    Creates ROUTE_V4_HOST in a VRF with the CPU port as next hop and action FORWARD, reads PACKET_ACTION and
-    NEXT_HOP_ID, then removes the route.
+    Creates the route in a VRF with NEXT_HOP_ID the CPU port, checks a get of NEXT_HOP_ID returns
+    SAI_STATUS_SUCCESS, removes the route and checks the same get no longer returns SAI_STATUS_SUCCESS.
     """
-    # Edge case: /32 host route.
-    _route_create_remove(npu, vrf, ROUTE_V4_HOST)
+    # A route is a key object (no OID), so it is not listed by OID; a get on
+    # its key is used instead. Positive control: the get works before the remove.
+    # NEXT_HOP_ID is read because it is set at create; a get of a never-set
+    # attribute fails on some targets (see test_poc_l3_route_default_attrs).
+    key = route.create(vrf, prefix, [NEXT_HOP_ID, _cpu_port_oid(npu)])
+    status, _ = npu.get(key, [NEXT_HOP_ID, "oid:0x0"], False)
+    assert status == SUCCESS, f"get before remove: {status}"
 
+    route.remove(key)
 
-def test_poc_l3_route_ipv6_host_create_remove(npu, vrf):
-    """An IPv6 /128 host route to the CPU port reads back its packet action and next hop.
-
-    Creates ROUTE_V6_HOST in a VRF with the CPU port as next hop and action FORWARD, reads PACKET_ACTION and
-    NEXT_HOP_ID, then removes the route.
-    """
-    # Edge case: /128 host route.
-    _route_create_remove(npu, vrf, ROUTE_V6_HOST)
-
+    status, _ = npu.get(key, [NEXT_HOP_ID, "oid:0x0"], False)
+    assert status != SUCCESS, "get of the removed route still returns SAI_STATUS_SUCCESS"
 
 def test_poc_l3_nhg_create_remove(npu, port_rif, neighbor_nexthop, next_hop_group):
     """A next hop group with two members reads back the group and next hop of each member.
