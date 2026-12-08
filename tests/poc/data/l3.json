@@ -21,6 +21,10 @@
     "v6_host": "2001:db8::1/128",
     "v4_default": "0.0.0.0/0"
   },
+  "nhg": {
+    "weight": "2",
+    "sequence_id": "3"
+  },
   "vlan_rif": {
     "vlan_id": "40"
   }

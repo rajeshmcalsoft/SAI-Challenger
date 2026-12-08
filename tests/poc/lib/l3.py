@@ -249,34 +249,41 @@ def next_hop_group(npu, neighbor_nexthop):
     """
     Helper object for next hop groups:
 
-      next_hop_group.create() -> group_oid
-      next_hop_group.add_member(group_oid, nexthop_oid) -> member_oid
+      next_hop_group.create(group_type=DYNAMIC_UNORDERED_ECMP) -> group_oid
+          Creates a group of `group_type` (SAI_NEXT_HOP_GROUP_TYPE_* value).
+          Asserts SAI_STATUS_SUCCESS.
+      next_hop_group.add_member(group_oid, nexthop_oid, attrs=()) -> member_oid
+          Creates a member of the group for the next hop, plus any extra
+          attributes in `attrs` (flat [name, value, ...] list). Asserts
+          SAI_STATUS_SUCCESS.
       next_hop_group.remove(handle, do_assert=True) -> status
+          Removes a group or member created here. The handle is forgotten only
+          if the removal succeeded, so a rejected removal is still cleaned up
+          at teardown.
 
     Teardown removes whatever is left in reverse order (members before their
     group). It depends on `neighbor_nexthop` only so that pytest tears this
     fixture down first: members reference next hops, so they must go first.
 
-    The group type is the one used by upstream tests/api/test_next_hop_group.py.
+    The default group type is the one used by upstream tests/api/test_next_hop_group.py.
     """
     created = []  # group and member OIDs in creation order
 
-    def create():
-        group_oid = npu.create(
-            SaiObjType.NEXT_HOP_GROUP,
-            ["SAI_NEXT_HOP_GROUP_ATTR_TYPE", "SAI_NEXT_HOP_GROUP_TYPE_DYNAMIC_UNORDERED_ECMP"],
-        )
+    def create(group_type="SAI_NEXT_HOP_GROUP_TYPE_DYNAMIC_UNORDERED_ECMP"):
+        create_attrs = ["SAI_NEXT_HOP_GROUP_ATTR_TYPE", group_type]
+        # npu.create(..., False) returns (status, vid); the vid is not valid unless SUCCESS
+        status, group_oid = npu.create(SaiObjType.NEXT_HOP_GROUP, list(create_attrs), False)
+        assert status == "SAI_STATUS_SUCCESS", f"next hop group create with {create_attrs}: {status}"
         created.append(group_oid)
         return group_oid
 
-    def add_member(group_oid, nexthop_oid):
-        member_oid = npu.create(
-            SaiObjType.NEXT_HOP_GROUP_MEMBER,
-            [
-                "SAI_NEXT_HOP_GROUP_MEMBER_ATTR_NEXT_HOP_GROUP_ID", group_oid,
-                "SAI_NEXT_HOP_GROUP_MEMBER_ATTR_NEXT_HOP_ID", nexthop_oid,
-            ],
-        )
+    def add_member(group_oid, nexthop_oid, attrs=()):
+        create_attrs = [
+            "SAI_NEXT_HOP_GROUP_MEMBER_ATTR_NEXT_HOP_GROUP_ID", group_oid,
+            "SAI_NEXT_HOP_GROUP_MEMBER_ATTR_NEXT_HOP_ID", nexthop_oid,
+        ] + list(attrs)
+        status, member_oid = npu.create(SaiObjType.NEXT_HOP_GROUP_MEMBER, list(create_attrs), False)
+        assert status == "SAI_STATUS_SUCCESS", f"next hop group member create with {create_attrs}: {status}"
         created.append(member_oid)
         return member_oid
 
