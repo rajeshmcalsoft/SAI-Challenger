@@ -647,7 +647,7 @@ def test_poc_l3_route_create_with_attrs(npu, vrf, route, action, prefix):
     # (valid range comes from SAI_SWITCH_ATTR_ROUTE_DST_USER_META_DATA_RANGE),
     # USER_TRAP_ID and COUNTER_ID (need a trap or counter object), PREFIX_AGG_ID
     # (SRv6 VPN). Setting PACKET_ACTION and NEXT_HOP_ID on an existing route is
-    # covered by test_poc_l3_route_set_readback and test_poc_l3_route_nexthop_change.
+    # covered by test_poc_l3_route_set_readback and test_poc_l3_route_nexthop_set_readback.
     key = route.create(vrf, prefix, [NEXT_HOP_ID, _cpu_port_oid(npu), PACKET_ACTION, action])
     got = npu.get(key, [PACKET_ACTION, ""]).value()
     assert got == action, f"{PACKET_ACTION}: created with {action!r}, read back {got!r}"
@@ -914,7 +914,7 @@ def test_poc_l3_route_set_readback(npu, vrf, route, action, prefix):
     # Left out: META_DATA (valid range comes from
     # SAI_SWITCH_ATTR_ROUTE_DST_USER_META_DATA_RANGE), USER_TRAP_ID and
     # COUNTER_ID (need a trap or counter object). NEXT_HOP_ID set is covered by
-    # test_poc_l3_route_nexthop_change.
+    # test_poc_l3_route_nexthop_set_readback.
     key = route.create(vrf, prefix, [NEXT_HOP_ID, _cpu_port_oid(npu), PACKET_ACTION, FORWARD])
 
     for value in (action, FORWARD):
@@ -924,27 +924,68 @@ def test_poc_l3_route_set_readback(npu, vrf, route, action, prefix):
         assert got == value, f"{PACKET_ACTION}: set {value!r}, read back {got!r}"
 
 
-def test_poc_l3_route_nexthop_change(npu, vrf, port_rif, neighbor_nexthop):
-    """A route next hop changed from one next hop to another reads back the new one.
+# Kinds of object SAI_ROUTE_ENTRY_ATTR_NEXT_HOP_ID may hold (sairoute.h,
+# @objects NEXT_HOP, NEXT_HOP_GROUP, ROUTER_INTERFACE, PORT; the port is the
+# CPU port for an IP2ME route). Cases: every change between two different
+# kinds, a change to a second next hop, and a change to SAI_NULL_OBJECT_ID
+# (@allownull true).
+ROUTE_NEXTHOP_KINDS = ["nh", "nhg", "rif", "cpu"]
+ROUTE_NEXTHOP_CHANGES = [
+    pytest.param(old, new, id=f"{old}_to_{new}")
+    for old in ROUTE_NEXTHOP_KINDS
+    for new in ROUTE_NEXTHOP_KINDS
+    if old != new
+] + [
+    pytest.param("nh", "nh2", id="nh_to_nh2"),
+    pytest.param("nh", "null", id="nh_to_null"),
+]
+NULL_OID = "oid:0x0"
 
-    Creates two next hops on a port RIF and ROUTE_V4 pointing at the first, reads NEXT_HOP_ID, sets it to the
-    second and reads it back. The route is removed on exit.
+
+@pytest.mark.parametrize("old, new", ROUTE_NEXTHOP_CHANGES)
+def test_poc_l3_route_nexthop_set_readback(npu, vrf, port_rif, neighbor_nexthop, next_hop_group, route, old, new):
+    """A route NEXT_HOP_ID reads back as created, and as set when changed to another NEXT_HOP_ID value.
+
+    Creates ROUTE_V4 in a VRF with PACKET_ACTION FORWARD and NEXT_HOP_ID one of: an IP next hop on a port RIF, a
+    next hop group with that next hop as its one member, the port RIF, or the CPU port. Reads NEXT_HOP_ID back,
+    sets it to another of these (or a second next hop, or SAI_NULL_OBJECT_ID), checks the set returns
+    SAI_STATUS_SUCCESS and reads it back.
     """
-    # Same sequence as upstream test_route_update, but without packets (Level 1).
-    # The route must be removed in the test: it uses the next hops that
-    # neighbor_nexthop removes at teardown.
-    _, nexthop_1 = neighbor_nexthop.create(port_rif, NEIGHBOR_IP, NEIGHBOR_MAC)
-    _, nexthop_2 = neighbor_nexthop.create(port_rif, NEIGHBOR_IP_2, NEIGHBOR_MAC_2)
+    # Extends upstream test_route_update (next hop to next hop, without
+    # packets: Level 1) to the other object types. The group has a member
+    # because routing to an empty group is a DROP (sairoute.h). Next hops and
+    # the group are created only when the case uses them (a group case also
+    # creates its member's next hop); the port RIF fixture is always set up.
+    # The fixtures remove them at teardown, the route first.
+    oids = {}
 
-    npu.create_route(ROUTE_V4, vrf, nexthop_1)
-    try:
-        route_key = npu._route_entry_key(vrf, ROUTE_V4)
-        assert npu.get(route_key, [NEXT_HOP_ID, "oid:0x0"]).oid() == nexthop_1
+    def oid(kind):
+        if kind not in oids:
+            if kind in ("nh", "nh2"):
+                ip, mac = (NEIGHBOR_IP, NEIGHBOR_MAC) if kind == "nh" else (NEIGHBOR_IP_2, NEIGHBOR_MAC_2)
+                neighbor_nexthop.create_neighbor(port_rif, ip, mac)
+                oids[kind] = neighbor_nexthop.create_nexthop(port_rif, ip)
+            elif kind == "nhg":
+                oids[kind] = next_hop_group.create()
+                next_hop_group.add_member(oids[kind], oid("nh"))
+            elif kind == "rif":
+                oids[kind] = port_rif
+            elif kind == "cpu":
+                oids[kind] = _cpu_port_oid(npu)
+            elif kind == "null":
+                oids[kind] = NULL_OID
+            else:
+                raise ValueError(f"unknown next hop kind {kind!r}")
+        return oids[kind]
 
-        npu.set(route_key, [NEXT_HOP_ID, nexthop_2])
-        assert npu.get(route_key, [NEXT_HOP_ID, "oid:0x0"]).oid() == nexthop_2
-    finally:
-        npu.remove_route(ROUTE_V4, vrf)
+    key = route.create(vrf, ROUTE_V4, [NEXT_HOP_ID, oid(old), PACKET_ACTION, FORWARD])
+    got = npu.get(key, [NEXT_HOP_ID, NULL_OID]).value()
+    assert got.lower() == oid(old).lower(), f"{NEXT_HOP_ID}: created with {old} {oid(old)!r}, read back {got!r}"
+
+    status = npu.set(key, [NEXT_HOP_ID, oid(new)], False)
+    assert status == SUCCESS, f"set {NEXT_HOP_ID}={new} {oid(new)!r}: {status}"
+    got = npu.get(key, [NEXT_HOP_ID, NULL_OID]).value()
+    assert got.lower() == oid(new).lower(), f"{NEXT_HOP_ID}: set {new} {oid(new)!r}, read back {got!r}"
 
 
 def test_poc_l3_vlan_rif_create_remove(npu, vlan_rif):
