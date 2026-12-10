@@ -62,12 +62,52 @@ From /opt/sai-poc/SAI-Challenger, with M holding the three -v mounts (one tests/
     ./run.sh -a vpp -t saivpp -p -o trixie $M
     ./exec.sh -a vpp -t saivpp --no-tty pip3 install /sai-challenger/common /sai-challenger
     ./run.sh -i standalone -s thrift -o deb13 $M          # saithrift, only one of saivs/saivs-thrift at a time if memory is tight
+    ./exec.sh -s thrift --no-tty pip3 install /sai-challenger/common /sai-challenger
 
 Options -p and -o must come before $M (run.sh treats everything after the first unknown option as Docker options).
 Check mounts: ./exec.sh --no-tty ls /sai-challenger/tests | grep poc_
 Stop: ./run.sh <same options> -c stop (post in the team chat first).
 If the saivs build fails, run.sh falls back to the prebuilt image. If Docker Hub is blocked, saivpp can be built with
 ./build.sh -a vpp -t saivpp -o trixie (several hours).
+
+## 4a. Log rotation in the containers
+
+syncd and saiserver log to /var/log/syslog inside the containers, and every line also goes to /var/log/user.log.
+The images rotate neither file: there is no cron, and the stock rsyslog rule signals rsyslogd through systemd, which
+the containers do not have. By 4 Dec 2026 the two files had reached 14 GB across the three containers.
+
+scripts/poc/logrotate_images.sh adds a small layer to each target image (files in scripts/poc/logrotate/). Every
+10 minutes logrotate rotates a file above 200 MB and keeps two gzip copies (syslog.1.gz, syslog.2.gz). SAI, syncd,
+saiserver and VPP do not change. The original image is kept as <image>-orig.
+
+    scripts/poc/logrotate_images.sh status       # which images and containers have the layer
+    scripts/poc/logrotate_images.sh build        # about 2 minutes per image; changes tags only, not running containers
+
+A container gets the layer only when it is recreated. Post in the team chat first. Each command takes the target's
+lock, so it waits for a running test and holds the next one back. From /opt/sai-poc/SAI-Challenger, with $M as in
+section 4:
+
+    flock /opt/sai-poc/locks/saivs.lock sh -c "docker stop sc-trident2-saivs-run &&
+        ./run.sh -i standalone -o deb13 $M &&
+        ./exec.sh --no-tty pip3 install /sai-challenger/common /sai-challenger"
+    flock /opt/sai-poc/locks/saivpp.lock sh -c "docker stop sc-vpp-saivpp-run &&
+        ./run.sh -a vpp -t saivpp -p -o trixie $M &&
+        ./exec.sh -a vpp -t saivpp --no-tty pip3 install /sai-challenger/common /sai-challenger"
+    flock /opt/sai-poc/locks/saivs-thrift.lock sh -c "docker stop sc-thrift-trident2-saivs-run &&
+        ./run.sh -i standalone -s thrift -o deb13 $M &&
+        ./exec.sh -s thrift --no-tty pip3 install /sai-challenger/common /sai-challenger"
+
+Then check: logrotate_images.sh status shows "log rotation yes" for each container, and
+./exec.sh <target options> --no-tty supervisorctl status shows sai-poc-logrotate RUNNING. Run each profile once
+through run_poc.sh and compare with the last results. Recreating also deletes the old logs; copy out anything you
+need first (docker cp <container>:/var/log/syslog .).
+
+To undo: logrotate_images.sh rollback, then recreate the containers the same way.
+
+- ./build.sh, or run.sh pulling an image that is missing, makes an image without the layer. logrotate_images.sh
+  status shows it; build again (it says when <image>-orig must be re-tagged first).
+- In a log flood, 200 MB is under an hour of history. Copy the syslog out soon after a failure you want to keep;
+  older lines are in syslog.1.gz and syslog.2.gz (zgrep).
 
 ## 5. Target profiles
 
@@ -244,6 +284,7 @@ that profile has been run):
 | a test passes but the run fails with XPASS(strict) | a gap is listed for a test that now passes | remove the gap from the profile |
 | fixture error 'function' object is not subscriptable on poc_ports | poc_ports is a factory | use poc_ports(n), not poc_ports[0] |
 | git: detected dubious ownership in /opt/sai-poc/SAI-Challenger | repo is owned by another user | git config --global --add safe.directory /opt/sai-poc/SAI-Challenger |
+| older lines missing from /var/log/syslog in a container | rotated above 200 MB (section 4a) | zgrep in /var/log/syslog.1.gz and syslog.2.gz; copy evidence out soon after a failure |
 
 ## 11. Adding a new vendor libSAI
 
