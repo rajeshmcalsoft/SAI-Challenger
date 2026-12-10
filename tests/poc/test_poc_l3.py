@@ -647,7 +647,7 @@ def test_poc_l3_route_create_with_attrs(npu, vrf, route, action, prefix):
     # (valid range comes from SAI_SWITCH_ATTR_ROUTE_DST_USER_META_DATA_RANGE),
     # USER_TRAP_ID and COUNTER_ID (need a trap or counter object), PREFIX_AGG_ID
     # (SRv6 VPN). Setting PACKET_ACTION and NEXT_HOP_ID on an existing route is
-    # covered by test_poc_l3_route_attr_update and test_poc_l3_route_nexthop_change.
+    # covered by test_poc_l3_route_set_readback and test_poc_l3_route_nexthop_change.
     key = route.create(vrf, prefix, [NEXT_HOP_ID, _cpu_port_oid(npu), PACKET_ACTION, action])
     got = npu.get(key, [PACKET_ACTION, ""]).value()
     assert got == action, f"{PACKET_ACTION}: created with {action!r}, read back {got!r}"
@@ -901,23 +901,27 @@ def test_poc_l3_nhg_member_remove(npu, port_rif, neighbor_nexthop, next_hop_grou
     )
 
 
-def test_poc_l3_route_attr_update(npu, vrf):
-    """A route packet action set to DROP and back to FORWARD reads back each time.
+@pytest.mark.parametrize("prefix", ROUTE_PREFIXES)
+@pytest.mark.parametrize("action", [pytest.param(DROP, id="drop"), pytest.param(TRAP, id="trap")])
+def test_poc_l3_route_set_readback(npu, vrf, route, action, prefix):
+    """A route PACKET_ACTION set to DROP or TRAP and back to FORWARD reads back each time.
 
-    Creates ROUTE_V4 with the CPU port as next hop and action FORWARD, sets DROP and reads it back, then sets
-    FORWARD and reads it back. The route is removed on exit.
+    Creates the route in a VRF with NEXT_HOP_ID the CPU port and PACKET_ACTION FORWARD, sets the action under test
+    and reads it back, then sets FORWARD and reads it back. Each set must return SAI_STATUS_SUCCESS.
     """
-    # Model: upstream test_route_update (without traffic). Full round trip:
-    # set DROP and read it back, then restore FORWARD and read it back.
-    npu.create_route(ROUTE_V4, vrf, _cpu_port_oid(npu), [PACKET_ACTION, FORWARD])
-    try:
-        route_key = npu._route_entry_key(vrf, ROUTE_V4)
-        npu.set(route_key, [PACKET_ACTION, DROP])
-        assert npu.get(route_key, [PACKET_ACTION, ""]).value() == DROP
-        npu.set(route_key, [PACKET_ACTION, FORWARD])
-        assert npu.get(route_key, [PACKET_ACTION, ""]).value() == FORWARD
-    finally:
-        npu.remove_route(ROUTE_V4, vrf)
+    # Model: upstream test_route_update (without traffic). The round trip back
+    # to FORWARD checks the action can be restored, not only changed once.
+    # Left out: META_DATA (valid range comes from
+    # SAI_SWITCH_ATTR_ROUTE_DST_USER_META_DATA_RANGE), USER_TRAP_ID and
+    # COUNTER_ID (need a trap or counter object). NEXT_HOP_ID set is covered by
+    # test_poc_l3_route_nexthop_change.
+    key = route.create(vrf, prefix, [NEXT_HOP_ID, _cpu_port_oid(npu), PACKET_ACTION, FORWARD])
+
+    for value in (action, FORWARD):
+        status = npu.set(key, [PACKET_ACTION, value], False)
+        assert status == SUCCESS, f"set {PACKET_ACTION}={value!r}: {status}"
+        got = npu.get(key, [PACKET_ACTION, ""]).value()
+        assert got == value, f"{PACKET_ACTION}: set {value!r}, read back {got!r}"
 
 
 def test_poc_l3_route_nexthop_change(npu, vrf, port_rif, neighbor_nexthop):
