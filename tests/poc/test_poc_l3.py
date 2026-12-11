@@ -13,6 +13,7 @@ from .lib.l3 import (
     port_rif_ctx,
     route,  # noqa: F401  (pytest fixture)
     vlan_rif,  # noqa: F401  (pytest fixture)
+    vlan_rif_ctx,
     vrf,  # noqa: F401  (pytest fixture)
 )
 
@@ -988,18 +989,110 @@ def test_poc_l3_route_nexthop_set_readback(npu, vrf, port_rif, neighbor_nexthop,
     assert got.lower() == oid(new).lower(), f"{NEXT_HOP_ID}: set {new} {oid(new)!r}, read back {got!r}"
 
 
-def test_poc_l3_vlan_rif_create_remove(npu, vlan_rif):
-    """A VLAN RIF reads back type VLAN and the VLAN it was created on.
+@pytest.mark.parametrize(
+    "attr",
+    [
+        pytest.param("SAI_ROUTER_INTERFACE_ATTR_TYPE", id="type"),
+        pytest.param("SAI_ROUTER_INTERFACE_ATTR_VLAN_ID", id="vlan_id"),
+        pytest.param("SAI_ROUTER_INTERFACE_ATTR_VIRTUAL_ROUTER_ID", id="vrf_id"),
+    ],
+)
+def test_poc_l3_vlan_rif_create_attrs(npu, vrf, vlan_rif, attr):
+    """A VLAN RIF reads back the mandatory attribute under test as created.
 
-    Creates a VLAN and a VLAN RIF on it, reads SAI_ROUTER_INTERFACE_ATTR_TYPE and VLAN_ID. The RIF and then the
-    VLAN are removed on exit.
+    Creates a VRF, a VLAN and a VLAN RIF on it (type VLAN, that VLAN, that VRF), then reads the attribute under
+    test (TYPE, VLAN_ID or VIRTUAL_ROUTER_ID) and compares it with the value used at create.
     """
-    # Create a VLAN and a VLAN RIF on it, read TYPE and VLAN_ID; the fixture
-    # removes the RIF and then the VLAN. A member-less VLAN RIF is accepted on
-    # saivs, saivpp and saivs-thrift.
-    rif_type = npu.get(vlan_rif.rif, ["SAI_ROUTER_INTERFACE_ATTR_TYPE"]).value()
-    assert rif_type == "SAI_ROUTER_INTERFACE_TYPE_VLAN"
-    assert npu.get(vlan_rif.rif, ["SAI_ROUTER_INTERFACE_ATTR_VLAN_ID"]).oid() == vlan_rif.vlan
+    # The vlan_rif fixture creates the RIF with exactly these 3 attributes
+    # (MANDATORY_ON_CREATE | CREATE_ONLY in sairouterinterface.h; VLAN_ID has
+    # @condition TYPE == SAI_ROUTER_INTERFACE_TYPE_VLAN). No VLAN members are
+    # created: Level 1 needs no forwarding.
+    expected = {
+        "SAI_ROUTER_INTERFACE_ATTR_TYPE": "SAI_ROUTER_INTERFACE_TYPE_VLAN",
+        "SAI_ROUTER_INTERFACE_ATTR_VLAN_ID": vlan_rif.vlan,
+        "SAI_ROUTER_INTERFACE_ATTR_VIRTUAL_ROUTER_ID": vrf,
+    }[attr]
+    got = npu.get(vlan_rif.oid, [attr]).value()
+    assert got.lower() == expected.lower(), f"{attr}: created with {expected!r}, read back {got!r}"
+
+
+@pytest.mark.parametrize("attr, expected", RIF_DEFAULTS)
+def test_poc_l3_vlan_rif_default_attrs(npu, vlan_rif, attr, expected):
+    """A new VLAN RIF reports the SAI default for the attribute under test.
+
+    Creates a VLAN RIF with only its mandatory attributes, reads the attribute and compares it with its SAI
+    default (sairouterinterface.h).
+    """
+    # Same attribute list as the port RIF: the defaults do not depend on the
+    # RIF type. One item per attribute, so a target that cannot read one of
+    # them is recorded in its profile under expected_gaps for that item only.
+    got = npu.get(vlan_rif.oid, [attr]).value()
+    assert got.lower() == expected.lower(), f"{attr}: got {got!r}, SAI default is {expected!r}"
+
+
+def test_poc_l3_vlan_rif_src_mac_default_from_vrf(npu, vrf):
+    """A VLAN RIF created without SRC_MAC_ADDRESS reports the SRC_MAC_ADDRESS of its VRF.
+
+    Sets a test SRC_MAC_ADDRESS on the VRF, creates a VLAN RIF without SRC_MAC_ADDRESS, reads
+    SAI_ROUTER_INTERFACE_ATTR_SRC_MAC_ADDRESS and compares it with the VRF's.
+    """
+    # RIF SRC_MAC_ADDRESS: @default attrvalue SAI_VIRTUAL_ROUTER_ATTR_SRC_MAC_ADDRESS.
+    # The VRF MAC is set explicitly first, so the expected value is known and
+    # differs from the switch MAC (the VRF's own default).
+    vrf_mac = D.vrf.src_mac
+    _assert_src_mac_not_switch_mac(npu, "SAI_VIRTUAL_ROUTER_ATTR_SRC_MAC_ADDRESS", vrf_mac)
+    npu.set(vrf, ["SAI_VIRTUAL_ROUTER_ATTR_SRC_MAC_ADDRESS", vrf_mac])
+
+    with vlan_rif_ctx(npu, vrf) as rif:
+        got = npu.get(rif.oid, ["SAI_ROUTER_INTERFACE_ATTR_SRC_MAC_ADDRESS", "00:00:00:00:00:00"]).value()
+    assert got.lower() == vrf_mac.lower(), f"RIF SRC_MAC: got {got!r}, VRF SRC_MAC is {vrf_mac!r}"
+
+
+@pytest.mark.parametrize("attr, value, placeholder", RIF_NON_DEFAULTS)
+def test_poc_l3_vlan_rif_set_readback(npu, vlan_rif, attr, value, placeholder):
+    """A VLAN RIF attribute set to a non-default value reads back as set.
+
+    Creates a VLAN RIF with only its mandatory attributes, sets the attribute under test to a non-default
+    value, checks the set returns SAI_STATUS_SUCCESS and reads the attribute back.
+    """
+    _assert_rif_src_mac_not_default(npu, attr, value)
+
+    status = npu.set(vlan_rif.oid, [attr, value], False)
+    assert status == SUCCESS, f"set {attr}={value!r}: {status}"
+
+    got = npu.get(vlan_rif.oid, [attr, placeholder]).value()
+    assert got.lower() == value.lower(), f"{attr}: set {value!r}, read back {got!r}"
+
+
+@pytest.mark.parametrize("attr, value, placeholder", RIF_NON_DEFAULTS)
+def test_poc_l3_vlan_rif_create_with_attrs(npu, vrf, attr, value, placeholder):
+    """A VLAN RIF created with non-default attributes reads back the attribute under test as created.
+
+    Creates a VLAN RIF with every attribute in RIF_NON_DEFAULTS at its non-default value, plus IS_VIRTUAL false
+    (INGRESS_ACL and EGRESS_ACL are left out: they need an ACL table), then reads the attribute under test back
+    and compares it with the value used at create.
+    """
+    _assert_rif_src_mac_not_default(npu, attr, value)
+
+    create_attrs = list(RIF_CREATE_ONLY)
+    for p in RIF_NON_DEFAULTS:
+        create_attrs += [p.values[0], p.values[1]]
+
+    with vlan_rif_ctx(npu, vrf, create_attrs) as rif:
+        got = npu.get(rif.oid, [attr, placeholder]).value()
+    assert got.lower() == value.lower(), f"{attr}: created with {value!r}, read back {got!r}"
+
+
+def test_poc_l3_vlan_rif_remove(npu, vrf):
+    """A removed VLAN RIF is no longer reported by the switch.
+
+    Creates a VLAN and a VLAN RIF on it, checks the RIF OID is listed, removes the RIF and checks the OID is no
+    longer listed. The VLAN is removed on exit.
+    """
+    # Its own test, so a target that cannot list objects is recorded for this
+    # check only.
+    with vlan_rif_ctx(npu, vrf) as rif:
+        assert_oid_removed(npu, SaiObjType.ROUTER_INTERFACE, rif.oid, rif.remove)
 
 
 @pytest.mark.negative

@@ -144,32 +144,57 @@ def port_rif(npu, vrf, poc_ports):
         yield rif.oid
 
 
-@pytest.fixture
-def vlan_rif(npu, vrf):
+@contextmanager
+def vlan_rif_ctx(npu, vrf_oid, attrs=()):
     """
-    Create VLAN 40 and a VLAN-type RIF on it in the `vrf` VRF.
-    Yields SimpleNamespace(rif=<rif oid>, vlan=<vlan oid>).
-    Teardown removes the RIF, then the VLAN, even if the test fails.
+    Create VLAN D.vlan_rif.vlan_id and a VLAN-type RIF on it in VRF `vrf_oid`.
+    On exit the RIF is removed, then the VLAN, even if the test fails.
+
+    `attrs` is a flat [name, value, ...] list of extra RIF create attributes.
+
+    Yields SimpleNamespace(oid=<rif oid>, vlan=<vlan oid>, remove=<callable>).
+    remove() removes the RIF; the exit step then does not remove it again, so a
+    test can check the removal itself.
 
     No bridge ports or VLAN members are created, because Level 1 needs no
     forwarding (upstream TestSviNeighbor adds members because it sends packets).
     """
     vlan_oid = npu.create(SaiObjType.VLAN, ["SAI_VLAN_ATTR_VLAN_ID", D.vlan_rif.vlan_id])
-    rif_oid = None
+    rif = None
+
+    def remove():
+        # Forget the OID first, so a failed remove is not retried on exit
+        oid, rif.oid = rif.oid, None
+        npu.remove(oid)
+
     try:
-        rif_oid = npu.create(
-            SaiObjType.ROUTER_INTERFACE,
-            [
-                "SAI_ROUTER_INTERFACE_ATTR_VIRTUAL_ROUTER_ID", vrf,
-                "SAI_ROUTER_INTERFACE_ATTR_TYPE", "SAI_ROUTER_INTERFACE_TYPE_VLAN",
-                "SAI_ROUTER_INTERFACE_ATTR_VLAN_ID", vlan_oid,
-            ],
-        )
-        yield SimpleNamespace(rif=rif_oid, vlan=vlan_oid)
+        create_attrs = [
+            "SAI_ROUTER_INTERFACE_ATTR_VIRTUAL_ROUTER_ID", vrf_oid,
+            "SAI_ROUTER_INTERFACE_ATTR_TYPE", "SAI_ROUTER_INTERFACE_TYPE_VLAN",
+            "SAI_ROUTER_INTERFACE_ATTR_VLAN_ID", vlan_oid,
+        ] + list(attrs)
+        # npu.create(..., False) returns (status, vid); the vid is not valid unless SUCCESS
+        status, rif_oid = npu.create(SaiObjType.ROUTER_INTERFACE, list(create_attrs), False)
+        assert status == "SAI_STATUS_SUCCESS", f"VLAN RIF create with {create_attrs}: {status}"
+        rif = SimpleNamespace(oid=rif_oid, vlan=vlan_oid, remove=remove)
+        yield rif
     finally:
-        if rif_oid is not None:
-            npu.remove(rif_oid)
-        npu.remove(vlan_oid)
+        # The VLAN is removed even if the RIF remove fails
+        try:
+            if rif is not None and rif.oid is not None:
+                npu.remove(rif.oid)
+        finally:
+            npu.remove(vlan_oid)
+
+
+@pytest.fixture
+def vlan_rif(npu, vrf):
+    """
+    Create a VLAN and a VLAN-type RIF on it in the `vrf` VRF (vlan_rif_ctx).
+    Yields SimpleNamespace(oid=<rif oid>, vlan=<vlan oid>, remove=<callable>).
+    """
+    with vlan_rif_ctx(npu, vrf) as rif:
+        yield rif
 
 
 @pytest.fixture
