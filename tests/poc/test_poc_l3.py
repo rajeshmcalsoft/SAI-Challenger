@@ -1096,25 +1096,32 @@ def test_poc_l3_vlan_rif_remove(npu, vrf):
 
 
 @pytest.mark.negative
-def test_poc_l3_route_duplicate_rejected(npu, vrf):
-    """Creating the same route twice fails with SAI_STATUS_ITEM_ALREADY_EXISTS.
+@pytest.mark.parametrize("prefix", ROUTE_PREFIXES)
+def test_poc_l3_route_duplicate_rejected(npu, vrf, route, prefix):
+    """Creating an existing route again fails with SAI_STATUS_ITEM_ALREADY_EXISTS and leaves it unchanged.
 
-    Creates ROUTE_V4 in a VRF, creates it again with the same attributes and checks the status returned. The
-    route is removed on exit.
+    Creates the route in a VRF with NEXT_HOP_ID the CPU port and PACKET_ACTION FORWARD, creates it again with
+    NEXT_HOP_ID null and PACKET_ACTION DROP, checks the status returned, then reads NEXT_HOP_ID and PACKET_ACTION
+    back and compares them with the values of the first create.
     """
-    # Adding the same route twice fails. saivs, saivpp and saivs-thrift all return
-    # SAI_STATUS_ITEM_ALREADY_EXISTS, so the exact status is asserted. A target
-    # that deviates is recorded in its profile under expected_gaps.
+    # The duplicate uses different attributes so that the readback can tell a
+    # reject from an overwrite; a null NEXT_HOP_ID (@allownull true) needs no
+    # extra object. sairoute.h and saistatus.h do not state that a rejected
+    # create leaves the entry unchanged; it follows from the create failing.
+    # A target that deviates is recorded in its profile under expected_gaps.
     cpu_port_oid = _cpu_port_oid(npu)
-    npu.create_route(ROUTE_V4, vrf, cpu_port_oid, [PACKET_ACTION, FORWARD])
-    try:
-        route_key = npu._route_entry_key(vrf, ROUTE_V4)
-        # npu.create_route has no do_assert option, so call npu.create directly.
-        # Fresh attribute list: the client rewrites list items in place.
-        result = npu.create(route_key, [NEXT_HOP_ID, cpu_port_oid, PACKET_ACTION, FORWARD], False)
-        assert _status(result) == "SAI_STATUS_ITEM_ALREADY_EXISTS"
-    finally:
-        npu.remove_route(ROUTE_V4, vrf)
+    key = route.create(vrf, prefix, [NEXT_HOP_ID, cpu_port_oid, PACKET_ACTION, FORWARD])
+
+    # Fresh attribute list: the client rewrites list items in place.
+    result = npu.create(key, [NEXT_HOP_ID, "oid:0x0", PACKET_ACTION, DROP], False)
+    assert _status(result) == "SAI_STATUS_ITEM_ALREADY_EXISTS"
+
+    for name, expected, placeholder in (
+        (NEXT_HOP_ID, cpu_port_oid, "oid:0x0"),
+        (PACKET_ACTION, FORWARD, ""),
+    ):
+        got = npu.get(key, [name, placeholder]).value()
+        assert got.lower() == expected.lower(), f"{name}: created with {expected!r}, read back {got!r} after the reject"
 
 
 @pytest.mark.negative
