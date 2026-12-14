@@ -1125,25 +1125,57 @@ def test_poc_l3_route_duplicate_rejected(npu, vrf, route, prefix):
 
 
 @pytest.mark.negative
-def test_poc_l3_route_invalid_nexthop_rejected(npu, vrf):
-    """A route whose next hop is a VRF OID fails with SAI_STATUS_INVALID_PARAMETER.
+@pytest.mark.parametrize("prefix", ROUTE_PREFIXES)
+def test_poc_l3_route_invalid_nexthop_rejected(npu, vrf, prefix):
+    """A route whose next hop is a VRF OID fails with SAI_STATUS_INVALID_ATTR_VALUE_0.
 
-    Creates ROUTE_V4 with the VRF OID as SAI_ROUTE_ENTRY_ATTR_NEXT_HOP_ID, a type the attribute does not accept,
-    and checks the status returned. A route the target accepts is removed again.
+    Creates the route in a VRF with the VRF OID as NEXT_HOP_ID, a type the attribute does not accept, and checks
+    the status returned. A route the target accepts is removed again.
     """
-    # The VRF OID is a well-formed, existing OID of a type that
-    # SAI_ROUTE_ENTRY_ATTR_NEXT_HOP_ID does not accept (sairoute.h lists NEXT_HOP,
-    # NEXT_HOP_GROUP, ROUTER_INTERFACE and PORT). All three targets return
-    # SAI_STATUS_INVALID_PARAMETER (verified on saivs, saivpp and saivs-thrift,
-    # 21 Oct 2026), so the exact status is asserted.
-    # Note: a RIF OID is a valid next hop id for a route; do not use one here.
-    route_key = npu._route_entry_key(vrf, ROUTE_V4)
-    status = _status(npu.create(route_key, [NEXT_HOP_ID, vrf], False))
-    try:
-        assert status == "SAI_STATUS_INVALID_PARAMETER"
-    finally:
-        if status == SUCCESS:  # nothing must be left behind
-            npu.remove(route_key)
+    # The VRF OID is a well-formed, existing OID of a type that NEXT_HOP_ID
+    # does not accept (sairoute.h @objects: NEXT_HOP, NEXT_HOP_GROUP,
+    # ROUTER_INTERFACE, PORT). saistatus.h (SAI_STATUS_INVALID_OBJECT_TYPE):
+    # an OID passed as an attribute value uses SAI_STATUS_INVALID_ATTR_VALUE_0
+    # plus the attribute's index in the list; NEXT_HOP_ID is at index 0.
+    # A RIF OID is a valid next hop for a route; do not use one here.
+    # A removed (stale) next hop OID is not used: a create that references a
+    # removed OID stops syncd on some targets (see refined_tests.md test 2).
+    # That the route is not created is checked in its own test,
+    # test_poc_l3_route_invalid_nexthop_not_created, so a target recorded in
+    # its profile for the status here still has that check.
+    key = npu._route_entry_key(vrf, prefix)
+    status = _status(npu.create(key, [NEXT_HOP_ID, vrf], False))
+    if status == SUCCESS:  # nothing must be left behind
+        npu.remove(key, False)
+    assert status == "SAI_STATUS_INVALID_ATTR_VALUE_0"
+
+
+@pytest.mark.negative
+@pytest.mark.parametrize("prefix", ROUTE_PREFIXES)
+def test_poc_l3_route_invalid_nexthop_not_created(npu, vrf, route, prefix):
+    """A rejected create of a route whose next hop is a VRF OID leaves no route behind.
+
+    Creates the route in a VRF with the VRF OID as NEXT_HOP_ID and checks the create does not return
+    SAI_STATUS_SUCCESS. Then checks a get of NEXT_HOP_ID on the route key does not return SAI_STATUS_SUCCESS,
+    creates the route with the CPU port as next hop and checks the same get returns SAI_STATUS_SUCCESS.
+    """
+    # The exact status is checked in test_poc_l3_route_invalid_nexthop_rejected.
+    key = npu._route_entry_key(vrf, prefix)
+    status = _status(npu.create(key, [NEXT_HOP_ID, vrf], False))
+    if status == SUCCESS:  # nothing must be left behind
+        npu.remove(key, False)
+    assert status != SUCCESS, "create with a VRF OID as NEXT_HOP_ID returns SAI_STATUS_SUCCESS"
+
+    # A route is a key object, so a get on its key checks it does not exist.
+    # NEXT_HOP_ID is read because the positive control below sets it; a get of
+    # a never-set attribute fails on some targets (see test_poc_l3_route_remove).
+    status, _ = npu.get(key, [NEXT_HOP_ID, "oid:0x0"], False)
+    assert status != SUCCESS, "get on the rejected route returns SAI_STATUS_SUCCESS"
+
+    # Positive control: on a route that exists, the same get succeeds.
+    route.create(vrf, prefix, [NEXT_HOP_ID, _cpu_port_oid(npu)])
+    status, _ = npu.get(key, [NEXT_HOP_ID, "oid:0x0"], False)
+    assert status == SUCCESS, f"get on the created route: {status}"
 
 
 @pytest.mark.negative
