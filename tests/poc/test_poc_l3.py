@@ -1178,21 +1178,69 @@ def test_poc_l3_route_invalid_nexthop_not_created(npu, vrf, route, prefix):
     assert status == SUCCESS, f"get on the created route: {status}"
 
 
-@pytest.mark.negative
-def test_poc_l3_nexthop_in_use_rejected(npu, vrf, port_rif, neighbor_nexthop):
-    """Removing a next hop that a route uses fails with SAI_STATUS_OBJECT_IN_USE.
+# Next hop IP and the route prefix that uses it, per IP address family
+NEXTHOP_IN_USE_FAMILIES = [
+    pytest.param(NEIGHBOR_IP, ROUTE_V4, id="v4"),
+    pytest.param(NEIGHBOR_IP_V6, ROUTE_V6, id="v6"),
+]
 
-    Creates a neighbor and next hop on a port RIF and ROUTE_V4 pointing at the next hop, tries to remove the
-    next hop and checks the status. The route is removed on exit.
+
+@pytest.mark.negative
+@pytest.mark.parametrize("ip, prefix", NEXTHOP_IN_USE_FAMILIES)
+def test_poc_l3_nexthop_in_use_rejected(npu, vrf, port_rif, route, neighbor_nexthop, ip, prefix):
+    """Removing a next hop that a route uses fails with SAI_STATUS_OBJECT_IN_USE and leaves both unchanged.
+
+    Creates an IP next hop on the port RIF and a route in a VRF with the next hop as NEXT_HOP_ID, tries to
+    remove the next hop and checks the status. Then reads the next hop's TYPE, IP and ROUTER_INTERFACE_ID and
+    the route's NEXT_HOP_ID and compares them with the values used at create.
     """
-    _, nexthop_oid = neighbor_nexthop.create(port_rif, NEIGHBOR_IP, NEIGHBOR_MAC)
-    npu.create_route(ROUTE_V4, vrf, nexthop_oid)
-    try:
-        status = neighbor_nexthop.remove(nexthop_oid, do_assert=False)
-        assert status == "SAI_STATUS_OBJECT_IN_USE"
-    finally:
-        # The route must go before the fixture removes the next hop
-        npu.remove_route(ROUTE_V4, vrf)
+    # sainexthop.h (remove_next_hop) names no status for this case; saistatus.h
+    # SAI_STATUS_OBJECT_IN_USE ("SAI Object is in use") is the only status with
+    # this meaning. Neither header states that a rejected remove leaves the
+    # objects unchanged; it follows from the remove failing. That the remove
+    # succeeds once the route is gone is checked in its own test,
+    # test_poc_l3_nexthop_remove_after_route_removed.
+    nexthop_oid = neighbor_nexthop.create_nexthop(port_rif, ip)
+    key = route.create(vrf, prefix, [NEXT_HOP_ID, nexthop_oid])
+
+    status = neighbor_nexthop.remove(nexthop_oid, do_assert=False)
+    assert status == "SAI_STATUS_OBJECT_IN_USE"
+
+    for name, expected in (
+        ("SAI_NEXT_HOP_ATTR_TYPE", "SAI_NEXT_HOP_TYPE_IP"),
+        ("SAI_NEXT_HOP_ATTR_IP", ip),
+        ("SAI_NEXT_HOP_ATTR_ROUTER_INTERFACE_ID", port_rif),
+    ):
+        got = npu.get(nexthop_oid, [name]).value()
+        assert got.lower() == expected.lower(), f"{name}: created with {expected!r}, read back {got!r} after the reject"
+
+    got = npu.get(key, [NEXT_HOP_ID, NULL_OID]).value()
+    assert got.lower() == nexthop_oid.lower(), (
+        f"{NEXT_HOP_ID}: created with {nexthop_oid!r}, read back {got!r} after the reject"
+    )
+
+
+@pytest.mark.parametrize("ip, prefix", NEXTHOP_IN_USE_FAMILIES)
+def test_poc_l3_nexthop_remove_after_route_removed(npu, vrf, port_rif, route, neighbor_nexthop, ip, prefix):
+    """A next hop whose remove was rejected while a route used it can be removed once the route is gone.
+
+    Creates an IP next hop on the port RIF and a route in a VRF with the next hop as NEXT_HOP_ID, tries to
+    remove the next hop and checks the remove does not return SAI_STATUS_SUCCESS. Then removes the route and
+    checks the next hop remove returns SAI_STATUS_SUCCESS.
+    """
+    # Positive control for test_poc_l3_nexthop_in_use_rejected: the reject
+    # there is caused by the route, not by the next hop itself. The exact
+    # status of the reject is checked there.
+    nexthop_oid = neighbor_nexthop.create_nexthop(port_rif, ip)
+    key = route.create(vrf, prefix, [NEXT_HOP_ID, nexthop_oid])
+
+    status = neighbor_nexthop.remove(nexthop_oid, do_assert=False)
+    assert status != SUCCESS, "remove of a next hop a route uses returns SAI_STATUS_SUCCESS"
+
+    status = route.remove(key, do_assert=False)
+    assert status == SUCCESS, f"route remove: {status}"
+    status = neighbor_nexthop.remove(nexthop_oid, do_assert=False)
+    assert status == SUCCESS, f"next hop remove after the route remove: {status}"
 
 
 def test_poc_l3_route_ipv4_default_create_remove(npu):
