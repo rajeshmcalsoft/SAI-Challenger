@@ -30,6 +30,7 @@ ROUTE_V6 = D.route.v6
 ROUTE_V4_HOST = D.route.v4_host
 ROUTE_V6_HOST = D.route.v6_host
 ROUTE_V4_DEFAULT = D.route.v4_default
+ROUTE_V6_DEFAULT = D.route.v6_default
 
 # defined by the SAI spec, so they stay here
 PACKET_ACTION = "SAI_ROUTE_ENTRY_ATTR_PACKET_ACTION"
@@ -1243,31 +1244,36 @@ def test_poc_l3_nexthop_remove_after_route_removed(npu, vrf, port_rif, route, ne
     assert status == SUCCESS, f"next hop remove after the route remove: {status}"
 
 
-def test_poc_l3_route_ipv4_default_create_remove(npu):
-    """An IPv4 default route (0.0.0.0/0) to the CPU port reads back its packet action and next hop.
+# Default routes, one per IP address family, with the gateway (next hop) IP
+# of the same family.
+DEFAULT_ROUTES = [
+    pytest.param(NEIGHBOR_IP_V6, ROUTE_V6_DEFAULT, id="v6"),
+    pytest.param(NEIGHBOR_IP, ROUTE_V4_DEFAULT, id="v4"),
+]
 
-    Creates ROUTE_V4_DEFAULT in its own VRF with the CPU port as next hop and action FORWARD, reads PACKET_ACTION
-    and NEXT_HOP_ID, then removes the route and the VRF without asserting the removes.
+
+@pytest.mark.parametrize("gateway_ip, prefix", DEFAULT_ROUTES)
+def test_poc_l3_route_default_create_remove(npu, vrf, port_rif, route, neighbor_nexthop, gateway_ip, prefix):
+    """A default route (0.0.0.0/0 or ::/0) via a gateway next hop reads back its attributes and can be removed.
+
+    Creates an IP next hop (the gateway) on the port RIF and the default route in a VRF with the next hop as
+    NEXT_HOP_ID and PACKET_ACTION FORWARD, reads PACKET_ACTION and NEXT_HOP_ID, removes the route, checks the
+    remove returns SAI_STATUS_SUCCESS and that a get of NEXT_HOP_ID no longer returns SAI_STATUS_SUCCESS.
     """
-    # Edge case: 0.0.0.0/0 default route.
-    # Placed LAST in the file: on saivpp, syncd stops responding after the
-    # remove of this route, which would corrupt all subsequent tests. Putting
-    # it last means no other test is affected. Recorded as a gap in saivpp.json.
-    # On saivs and saivs-thrift this passes normally.
-    #
-    # This test does NOT use the vrf fixture: if remove_route hangs syncd, the
-    # fixture teardown would also time out and further corrupt the session.
-    # Both removals use do_assert=False so the test completes cleanly on all
-    # targets regardless of whether syncd responds.
-    vrf_oid = npu.create(SaiObjType.VIRTUAL_ROUTER, [])
-    route_created = False
-    try:
-        npu.create_route(ROUTE_V4_DEFAULT, vrf_oid, _cpu_port_oid(npu), [PACKET_ACTION, FORWARD])
-        route_created = True
-        route_key = npu._route_entry_key(vrf_oid, ROUTE_V4_DEFAULT)
-        assert npu.get(route_key, [PACKET_ACTION, ""]).value() == FORWARD
-        assert npu.get(route_key, [NEXT_HOP_ID, "oid:0x0"]).oid() == _cpu_port_oid(npu)
-    finally:
-        if route_created:
-            npu.remove(npu._route_entry_key(vrf_oid, ROUTE_V4_DEFAULT), do_assert=False)
-        npu.remove(vrf_oid, do_assert=False)
+    # The headers (sairoute.h, saivirtualrouter.h, saiswitch.h) state no special
+    # rule for default routes, so the checks are those of any route. The next
+    # hop is an IP next hop (a gateway), the usual configuration of a default
+    # route.
+    nexthop_oid = neighbor_nexthop.create_nexthop(port_rif, gateway_ip)
+    key = route.create(vrf, prefix, [NEXT_HOP_ID, nexthop_oid, PACKET_ACTION, FORWARD])
+
+    got = npu.get(key, [PACKET_ACTION, ""]).value()
+    assert got == FORWARD, f"{PACKET_ACTION}: created with {FORWARD!r}, read back {got!r}"
+    got = npu.get(key, [NEXT_HOP_ID, NULL_OID]).value()
+    assert got.lower() == nexthop_oid.lower(), f"{NEXT_HOP_ID}: created with {nexthop_oid!r}, read back {got!r}"
+
+    status = route.remove(key, do_assert=False)
+    assert status == SUCCESS, f"route {prefix} remove: {status}"
+
+    status, _ = npu.get(key, [NEXT_HOP_ID, NULL_OID], False)
+    assert status != SUCCESS, "get of the removed route still returns SAI_STATUS_SUCCESS"
