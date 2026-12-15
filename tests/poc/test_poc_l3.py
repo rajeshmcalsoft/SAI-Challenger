@@ -332,22 +332,33 @@ def test_poc_l3_port_rif_remove(npu, vrf, poc_ports):
 
 
 def test_poc_l3_port_rif_port_restored(npu, vrf, poc_ports):
-    """After the port RIF is removed, the port_rif_ctx restore step makes the port a bridged default-VLAN member.
+    """After the port RIF is removed, the port_rif_ctx restore step puts the port back as it was before.
 
     SAI does not restore the port by itself; port_rif_ctx re-creates the bridge port and VLAN member on exit.
-    Makes the first profile port a routed port with port_rif_ctx and checks it left the default VLAN. After the
-    context exits, reads back what the restore step created: an enabled bridge port of type PORT on the 802.1Q
-    bridge, an untagged default-VLAN member for it, and PORT_VLAN_ID set to the default VLAN id.
+    Before, reads the port's PORT_VLAN_ID, its default-VLAN member's tagging mode and its bridge port's admin
+    state. Makes the first profile port a routed port with port_rif_ctx and checks it left the default VLAN.
+    After the context exits, reads back what the restore step created: a bridge port of type PORT for the port
+    on the 802.1Q bridge, a default-VLAN member for it, and compares the three values with those read before.
     """
     # poc_ports(n) returns the first n profile port indices;
     # get_vlan_member() returns None if the bridge port is not a member.
     port_idx = poc_ports(1)[0]
+    port_oid = npu.port_oids[port_idx]
     old_bp_oid = npu.dot1q_bp_oids[port_idx]
 
-    with port_rif_ctx(npu, vrf, port_idx) as rif:
+    # The values the restore step must put back. Positive control: the port
+    # starts as a default-VLAN member.
+    old_member_oid = npu.get_vlan_member(npu.default_vlan_oid, old_bp_oid)
+    assert old_member_oid is not None, f"bridge port {old_bp_oid} is not a default-VLAN member before the test"
+    before = {
+        "PORT_VLAN_ID": npu.get(port_oid, ["SAI_PORT_ATTR_PORT_VLAN_ID"]).value(),
+        "VLAN_TAGGING_MODE": npu.get(old_member_oid, ["SAI_VLAN_MEMBER_ATTR_VLAN_TAGGING_MODE"]).value(),
+        "bridge port ADMIN_STATE": npu.get(old_bp_oid, ["SAI_BRIDGE_PORT_ATTR_ADMIN_STATE"]).value(),
+    }
+
+    with port_rif_ctx(npu, vrf, port_idx):
         # Positive control: the port really left the default VLAN
         assert npu.get_vlan_member(npu.default_vlan_oid, old_bp_oid) is None
-    port_oid = rif.port
 
     # The exit step creates a new bridge port and stores its OID in npu.dot1q_bp_oids
     bp_oid = npu.dot1q_bp_oids[port_idx]
@@ -355,14 +366,16 @@ def test_poc_l3_port_rif_port_restored(npu, vrf, poc_ports):
     assert bp_oid in bridge_ports
     assert npu.get(bp_oid, ["SAI_BRIDGE_PORT_ATTR_TYPE"]).value() == "SAI_BRIDGE_PORT_TYPE_PORT"
     assert npu.get(bp_oid, ["SAI_BRIDGE_PORT_ATTR_PORT_ID"]).oid() == port_oid
-    assert npu.get(bp_oid, ["SAI_BRIDGE_PORT_ATTR_ADMIN_STATE"]).value() == "true"
 
     vlan_member_oid = npu.get_vlan_member(npu.default_vlan_oid, bp_oid)
     assert vlan_member_oid is not None
-    tagging_mode = npu.get(vlan_member_oid, ["SAI_VLAN_MEMBER_ATTR_VLAN_TAGGING_MODE"]).value()
-    assert tagging_mode == "SAI_VLAN_TAGGING_MODE_UNTAGGED"
 
-    assert npu.get(port_oid, ["SAI_PORT_ATTR_PORT_VLAN_ID"]).value() == npu.default_vlan_id
+    after = {
+        "PORT_VLAN_ID": npu.get(port_oid, ["SAI_PORT_ATTR_PORT_VLAN_ID"]).value(),
+        "VLAN_TAGGING_MODE": npu.get(vlan_member_oid, ["SAI_VLAN_MEMBER_ATTR_VLAN_TAGGING_MODE"]).value(),
+        "bridge port ADMIN_STATE": npu.get(bp_oid, ["SAI_BRIDGE_PORT_ATTR_ADMIN_STATE"]).value(),
+    }
+    assert after == before, f"after the restore: {after}, before the port RIF: {before}"
 
 
 # IP address families of the neighbor and next hop tests
@@ -1146,9 +1159,10 @@ def test_poc_l3_route_invalid_nexthop_rejected(npu, vrf, prefix):
     # its profile for the status here still has that check.
     key = npu._route_entry_key(vrf, prefix)
     status = _status(npu.create(key, [NEXT_HOP_ID, vrf], False))
-    if status == SUCCESS:  # nothing must be left behind
-        npu.remove(key, False)
-    assert status == "SAI_STATUS_INVALID_ATTR_VALUE_0"
+    # Nothing must be left behind. The status of this remove goes into the
+    # message below, so a failed cleanup does not hide the wrong create status.
+    cleanup = f"; remove of the created route: {npu.remove(key, False)}" if status == SUCCESS else ""
+    assert status == "SAI_STATUS_INVALID_ATTR_VALUE_0", f"create returned {status}{cleanup}"
 
 
 @pytest.mark.negative
@@ -1163,9 +1177,10 @@ def test_poc_l3_route_invalid_nexthop_not_created(npu, vrf, route, prefix):
     # The exact status is checked in test_poc_l3_route_invalid_nexthop_rejected.
     key = npu._route_entry_key(vrf, prefix)
     status = _status(npu.create(key, [NEXT_HOP_ID, vrf], False))
-    if status == SUCCESS:  # nothing must be left behind
-        npu.remove(key, False)
-    assert status != SUCCESS, "create with a VRF OID as NEXT_HOP_ID returns SAI_STATUS_SUCCESS"
+    # Nothing must be left behind. The status of this remove goes into the
+    # message below, so a failed cleanup does not hide the wrong create status.
+    cleanup = f"; remove of the created route: {npu.remove(key, False)}" if status == SUCCESS else ""
+    assert status != SUCCESS, f"create with a VRF OID as NEXT_HOP_ID returns SAI_STATUS_SUCCESS{cleanup}"
 
     # A route is a key object, so a get on its key checks it does not exist.
     # NEXT_HOP_ID is read because the positive control below sets it; a get of

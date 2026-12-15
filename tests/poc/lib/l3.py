@@ -9,7 +9,7 @@ tests/native/test_route.py::TestSviNeighbor (VLAN RIF) and
 tests/test_dc_t1.py::test_basic_route (route).
 """
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from types import SimpleNamespace
 
 import pytest
@@ -65,38 +65,109 @@ def vrf(npu):
         npu.remove(vrf_oid)
 
 
+PVID = "SAI_PORT_ATTR_PORT_VLAN_ID"
+BP_ADMIN_STATE = "SAI_BRIDGE_PORT_ATTR_ADMIN_STATE"
+TAGGING_MODE = "SAI_VLAN_MEMBER_ATTR_VLAN_TAGGING_MODE"
+
+
+def _read_or(npu, oid, attr, fallback):
+    """Value of attr on oid, or fallback if the get does not return SAI_STATUS_SUCCESS."""
+    status, data = npu.get(oid, [attr], False)
+    if status != "SAI_STATUS_SUCCESS" or data is None:  # the thrift client returns None data on failure
+        return fallback
+    return data.value()
+
+
+def _bridging_state(npu, port_oid, bp_oid, member_oid):
+    """
+    The port's default-VLAN bridging state before it becomes a routed port, so
+    the exit step can put back what was there. If a value cannot be read, the
+    value npu.init sets up is used instead (it adds each bridge port to the
+    default VLAN untagged, and the port PVID is the default VLAN id).
+    """
+    return SimpleNamespace(
+        pvid=_read_or(npu, port_oid, PVID, npu.default_vlan_id),
+        tagging=_read_or(npu, member_oid, TAGGING_MODE, "SAI_VLAN_TAGGING_MODE_UNTAGGED"),
+        bp_admin=_read_or(npu, bp_oid, BP_ADMIN_STATE, "true"),
+    )
+
+
 @contextmanager
 def port_rif_ctx(npu, vrf_oid, port_idx, attrs=()):
     """
     Turn port `port_idx` (an index from poc_ports()) into a routed port in VRF
-    `vrf_oid`. On exit the port is put back into the default VLAN.
+    `vrf_oid`. On exit the port is put back into the default VLAN with the PVID,
+    tagging mode and bridge port admin state it had before.
 
     `attrs` is a flat [name, value, ...] list of extra RIF create attributes.
 
     Yields SimpleNamespace(oid=<rif oid>, port=<port oid>, remove=<callable>).
     remove() removes the RIF; the exit step then does not remove it again, so a
     test can check the removal itself.
+
+    Each exit step runs even if an earlier one fails (for example a RIF remove
+    rejected as in use), so the port is always put back into the default VLAN;
+    the first failure is raised afterwards.
     """
     port_oid = npu.port_oids[port_idx]
     bp_oid = npu.dot1q_bp_oids[port_idx]
-
-    vlan_member_removed = False
-    bridge_port_removed = False
+    member_oid = npu.get_vlan_member(npu.default_vlan_oid, bp_oid)
+    assert member_oid is not None, f"bridge port {bp_oid} is not a member of the default VLAN"
+    original = _bridging_state(npu, port_oid, bp_oid, member_oid)
+    bp_state = SimpleNamespace(removed=False)  # True while the port has no bridge port
     rif = None
 
     def remove():
         npu.remove(rif.oid)
         rif.oid = None
 
-    try:
+    def remove_rif_if_present():
+        if rif is not None and rif.oid is not None:
+            npu.remove(rif.oid)
+
+    def recreate_bridge_port():
+        new_bp_oid = npu.create(
+            SaiObjType.BRIDGE_PORT,
+            [
+                "SAI_BRIDGE_PORT_ATTR_TYPE", "SAI_BRIDGE_PORT_TYPE_PORT",
+                "SAI_BRIDGE_PORT_ATTR_PORT_ID", port_oid,
+                BP_ADMIN_STATE, original.bp_admin,
+            ],
+        )
+        # Keep the npu's bridge port list in sync with the new bridge port
+        npu.dot1q_bp_oids[port_idx] = new_bp_oid
+        bp_state.removed = False
+
+    def recreate_vlan_member():
+        # The old bridge port if it was never removed, else the re-created one.
+        # Skipped if the bridge port was removed but not re-created: there is
+        # no bridge port to add, and that failure is already raised.
+        if not bp_state.removed:
+            npu.create_vlan_member(npu.default_vlan_oid, npu.dot1q_bp_oids[port_idx], original.tagging)
+
+    # ExitStack runs the callbacks last-registered-first, each one even if a
+    # later-registered one raised. A step is registered only once the change it
+    # undoes has happened.
+    with ExitStack() as undo:
         # A port must leave the default VLAN and its bridge port before it can have a RIF
-        npu.remove_vlan_member(npu.default_vlan_oid, bp_oid)
-        vlan_member_removed = True
+        npu.remove(member_oid)
+        undo.callback(npu.set, port_oid, [PVID, original.pvid])  # runs last
+        undo.callback(recreate_vlan_member)
 
         # saibridge.h (SAI_BRIDGE_PORT_ATTR_ADMIN_STATE): set admin state false,
-        # flush the FDB entries, then remove. npu.remove_bridge_port does these steps.
-        npu.remove_bridge_port(bp_oid)
-        bridge_port_removed = True
+        # flush the FDB entries, then remove.
+        with ExitStack() as bp_undo:
+            npu.set(bp_oid, [BP_ADMIN_STATE, "false"])
+            bp_undo.callback(npu.set, bp_oid, [BP_ADMIN_STATE, original.bp_admin])
+            npu.flush_fdb_entries(
+                npu.switch_oid,
+                ["SAI_FDB_FLUSH_ATTR_ENTRY_TYPE", "SAI_FDB_FLUSH_ENTRY_TYPE_DYNAMIC",
+                 "SAI_FDB_FLUSH_ATTR_BRIDGE_PORT_ID", bp_oid],
+            )
+            npu.remove(bp_oid)
+            bp_state.removed = True
+            bp_undo.pop_all()  # the bridge port is gone: no admin state to set back
+        undo.callback(recreate_bridge_port)
 
         create_attrs = [
             "SAI_ROUTER_INTERFACE_ATTR_TYPE", "SAI_ROUTER_INTERFACE_TYPE_PORT",
@@ -107,30 +178,8 @@ def port_rif_ctx(npu, vrf_oid, port_idx, attrs=()):
         status, rif_oid = npu.create(SaiObjType.ROUTER_INTERFACE, create_attrs, False)
         assert status == "SAI_STATUS_SUCCESS", f"port RIF create with {create_attrs}: {status}"
         rif = SimpleNamespace(oid=rif_oid, port=port_oid, remove=remove)
+        undo.callback(remove_rif_if_present)  # runs first
         yield rif
-    finally:
-        # Undo only the steps that actually happened, in reverse order
-        if rif is not None and rif.oid is not None:
-            npu.remove(rif.oid)
-
-        if bridge_port_removed:
-            new_bp_oid = npu.create(
-                SaiObjType.BRIDGE_PORT,
-                [
-                    "SAI_BRIDGE_PORT_ATTR_TYPE", "SAI_BRIDGE_PORT_TYPE_PORT",
-                    "SAI_BRIDGE_PORT_ATTR_PORT_ID", port_oid,
-                    "SAI_BRIDGE_PORT_ATTR_ADMIN_STATE", "true",
-                ],
-            )
-            # Keep the npu's bridge port list in sync with the new bridge port
-            npu.dot1q_bp_oids[port_idx] = new_bp_oid
-            bp_oid = new_bp_oid
-
-        if vlan_member_removed:
-            npu.create_vlan_member(
-                npu.default_vlan_oid, bp_oid, "SAI_VLAN_TAGGING_MODE_UNTAGGED"
-            )
-            npu.set(port_oid, ["SAI_PORT_ATTR_PORT_VLAN_ID", npu.default_vlan_id])
 
 
 @pytest.fixture
@@ -197,8 +246,32 @@ def vlan_rif(npu, vrf):
         yield rif
 
 
+# RIF fixtures that neighbor_nexthop can be used with
+RIF_FIXTURES = ("port_rif", "vlan_rif")
+
+
+def _assert_set_up_before(request, names):
+    """
+    Fail if the test uses one of the fixtures `names` and it is not set up yet.
+
+    pytest tears fixtures down in the reverse order of setup, so a fixture set
+    up later would be torn down first, while this fixture's objects still use
+    it. item.funcargs holds the fixtures set up so far for the test.
+
+    Limit: item.funcargs holds only fixtures listed as test arguments, not
+    those set up as another fixture's dependency. A RIF fixture pulled in
+    only that way would fail this check even if set up in time; list the RIF
+    fixture as a test argument, before this one.
+    """
+    late = [n for n in names if n in request.fixturenames and n not in request.node.funcargs]
+    assert not late, (
+        f"{request.fixturename} is set up before {late}, so they would be torn down before it: "
+        f"list {late} before {request.fixturename} (and before route or next_hop_group) in the test arguments"
+    )
+
+
 @pytest.fixture
-def neighbor_nexthop(npu):
+def neighbor_nexthop(npu, request):
     """
     Helper object for neighbors and next hops on a RIF:
 
@@ -222,8 +295,9 @@ def neighbor_nexthop(npu):
     by the test, or by a fixture that depends on this one, before teardown runs;
     otherwise the next hop removal is rejected as in use. The RIF fixture must be
     set up before this one (list it first in the test arguments) so that it is
-    torn down after this one.
+    torn down after this one; the setup fails with a message if it is not.
     """
+    _assert_set_up_before(request, RIF_FIXTURES)
     created = []  # handles in creation order: neighbor keys and next hop OIDs
 
     def create_neighbor(rif_oid, ip, mac, attrs=()):
@@ -316,7 +390,7 @@ def next_hop_group(npu, neighbor_nexthop):
 
 
 @pytest.fixture
-def route(npu, next_hop_group):
+def route(npu, vrf, next_hop_group):
     """
     Helper object for route entries:
 
@@ -332,9 +406,9 @@ def route(npu, next_hop_group):
     Teardown removes whatever routes are left, even if the test fails. It
     depends on `next_hop_group` (which depends on `neighbor_nexthop`) only so
     that pytest tears this fixture down first: a route can reference a next
-    hop, a next hop group or a RIF, so it must go before them. The VRF and RIF
-    fixtures must be listed before this one in the test arguments so that they
-    are torn down after it.
+    hop, a next hop group or a RIF, so it must go before them. It depends on
+    `vrf` so that the VRF the routes are in is torn down after it; the RIF
+    order is checked by `neighbor_nexthop`.
     """
     created = []  # route keys in creation order
 
