@@ -4,7 +4,29 @@
 import pytest
 from saichallenger.common.sai_data import SaiObjType
 
-from .lib import data
+from .l3_tests.common import (
+    DROP,
+    FORWARD,
+    IP_FAMILIES,
+    NEIGHBOR_IP,
+    NEIGHBOR_IP_2,
+    NEIGHBOR_IP_V6,
+    NEIGHBOR_MAC,
+    NEIGHBOR_MAC_2,
+    NEXT_HOP_ID,
+    NULL_OID,
+    PACKET_ACTION,
+    ROUTE_V4,
+    ROUTE_V4_DEFAULT,
+    ROUTE_V4_HOST,
+    ROUTE_V6,
+    ROUTE_V6_DEFAULT,
+    ROUTE_V6_HOST,
+    SUCCESS,
+    TRAP,
+    D,
+    _assert_src_mac_not_switch_mac,
+)
 from .lib.l3 import (
     assert_oid_removed,
     neighbor_nexthop,  # noqa: F401  (pytest fixture)
@@ -18,28 +40,6 @@ from .lib.l3 import (
 )
 
 pytestmark = pytest.mark.l3
-
-D = data.load("l3")  # test-chosen values: tests/poc/data/l3.json
-NEIGHBOR_IP = D.neighbor.ip
-NEIGHBOR_MAC = D.neighbor.mac
-NEIGHBOR_IP_2 = D.neighbor.ip_2
-NEIGHBOR_MAC_2 = D.neighbor.mac_2
-NEIGHBOR_IP_V6 = D.neighbor.ip_v6
-ROUTE_V4 = D.route.v4
-ROUTE_V6 = D.route.v6
-ROUTE_V4_HOST = D.route.v4_host
-ROUTE_V6_HOST = D.route.v6_host
-ROUTE_V4_DEFAULT = D.route.v4_default
-ROUTE_V6_DEFAULT = D.route.v6_default
-
-# defined by the SAI spec, so they stay here
-PACKET_ACTION = "SAI_ROUTE_ENTRY_ATTR_PACKET_ACTION"
-FORWARD = "SAI_PACKET_ACTION_FORWARD"
-DROP = "SAI_PACKET_ACTION_DROP"
-TRAP = "SAI_PACKET_ACTION_TRAP"
-NEXT_HOP_ID = "SAI_ROUTE_ENTRY_ATTR_NEXT_HOP_ID"
-SUCCESS = "SAI_STATUS_SUCCESS"
-
 
 # Attributes of a new virtual router that have a default in the SAI spec
 # (saivirtualrouter.h, @default). SRC_MAC_ADDRESS defaults to the switch
@@ -90,14 +90,6 @@ VRF_NON_DEFAULTS = [
     pytest.param("SAI_VIRTUAL_ROUTER_ATTR_UNKNOWN_L3_MULTICAST_PACKET_ACTION", TRAP, "", id="unknown_l3_mc_action"),
     pytest.param("SAI_VIRTUAL_ROUTER_ATTR_LABEL", D.vrf.label, "", id="label"),
 ]
-
-
-def _assert_src_mac_not_switch_mac(npu, attr, value):
-    # SRC_MAC_ADDRESS defaults to the switch SRC_MAC_ADDRESS. If the test value
-    # were the same, reading it back would not prove anything.
-    if attr == "SAI_VIRTUAL_ROUTER_ATTR_SRC_MAC_ADDRESS":
-        switch_mac = npu.get(npu.switch_oid, ["SAI_SWITCH_ATTR_SRC_MAC_ADDRESS", "00:00:00:00:00:00"]).value()
-        assert value.lower() != switch_mac.lower(), "test SRC_MAC must differ from the switch SRC_MAC (the default)"
 
 
 @pytest.mark.parametrize("attr, value, placeholder", VRF_NON_DEFAULTS)
@@ -377,12 +369,6 @@ def test_poc_l3_port_rif_port_restored(npu, vrf, poc_ports):
     }
     assert after == before, f"after the restore: {after}, before the port RIF: {before}"
 
-
-# IP address families of the neighbor and next hop tests
-IP_FAMILIES = [
-    pytest.param(NEIGHBOR_IP, id="v4"),
-    pytest.param(NEIGHBOR_IP_V6, id="v6"),
-]
 
 NEIGHBOR_DST_MAC = "SAI_NEIGHBOR_ENTRY_ATTR_DST_MAC_ADDRESS"
 MAC_PLACEHOLDER = "00:00:00:00:00:00"
@@ -954,7 +940,6 @@ ROUTE_NEXTHOP_CHANGES = [
     pytest.param("nh", "nh2", id="nh_to_nh2"),
     pytest.param("nh", "null", id="nh_to_null"),
 ]
-NULL_OID = "oid:0x0"
 
 
 @pytest.mark.parametrize("old, new", ROUTE_NEXTHOP_CHANGES)
