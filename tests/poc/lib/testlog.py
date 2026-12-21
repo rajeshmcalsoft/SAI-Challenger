@@ -910,6 +910,10 @@ def _test_info(item):
     info = {"nodeid": item.nodeid, "name": item.name}
     try:
         info["file"] = str(item.path)
+        fn = getattr(item, "function", None)
+        src = inspect.getsourcefile(fn) if fn is not None else None
+        if src:
+            info["file"] = src  # the function's own file (differs from item.path for imported tests)
         info["line"] = (item.location[1] or 0) + 1
     except Exception:
         pass
