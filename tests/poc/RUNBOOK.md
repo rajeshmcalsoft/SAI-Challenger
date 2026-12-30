@@ -89,7 +89,7 @@ Fields (all read by tests/poc/conftest.py or scripts/poc/run_poc.sh):
 | lock | run_poc.sh | lock file /opt/sai-poc/locks/<lock>.lock taken with flock for the whole run |
 | ports | conftest.py (poc_ports) | usable port indices; poc_ports(n) returns the first n and skips the test if fewer |
 | traffic_filters | conftest.py | list of frame filters; "mld" turns the MLD filter on when --mld-filter is auto |
-| expected_gaps | conftest.py | test name to reason; a named test that fails as predicted is reported PASSED (reason kept in the XML property `known_gap`); one that starts to pass is reported FAILED |
+| expected_gaps | conftest.py | test name to reason; a named test runs as strict xfail: if it fails as predicted, the terminal prints PASSED and the XML, HTML and UI show an expected gap with the reason; one that starts to pass is reported FAILED |
 
 Profile in use for saivpp:
 

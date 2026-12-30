@@ -152,7 +152,7 @@ def classify(testcase):
             return "xfail", message
         return "skipped", message
 
-    # A known gap is reported by pytest as PASSED (conftest.py) and carries its reason as a property.
+    # Reports from 27 Nov to 28 Dec 2026 record a known gap as passed, with its reason as a property.
     for prop in testcase.iter("property"):
         if prop.get("name") == "known_gap":
             return "xfail", prop.get("value", "")
