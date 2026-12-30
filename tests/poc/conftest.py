@@ -25,6 +25,7 @@ DEFAULT_PORTS = list(range(8))
 PCAP_IFACES = ["veth1", "veth2", "veth3"]  # PTF ports 0-2 (see the testbed file)
 PROFILE = pytest.StashKey[dict]()
 GAP = pytest.StashKey[str]()            # reason, on tests the profile lists in expected_gaps
+GAP_AS_XFAIL = ("acl", "counters")      # markers whose gaps are reported as xfailed, not passed
 
 MARKERS = (
     ("l2", "Track A: L2 forwarding and VLANs"),
@@ -93,7 +94,8 @@ def pytest_collection_modifyitems(config, items):
     """Remember, on every test named in the profile's expected_gaps, why it is a known gap.
 
     A known gap is NOT an xfail any more: the test runs normally, and pytest_runtest_makereport
-    (below) reports it as PASSED when it fails as the profile predicts. If it starts to pass,
+    (below) reports it as PASSED when it fails as the profile predicts (as xfailed for the
+    markers in GAP_AS_XFAIL; the terminal prints PASSED for both). If it starts to pass,
     the gap is closed and the test is reported FAILED, so the profile entry gets removed (the
     same strictness the old strict xfail had)."""
     gaps = config.stash[PROFILE].get("expected_gaps", {})
@@ -118,10 +120,15 @@ def pytest_runtest_makereport(item, call):
         gap = dyn
     if gap and rep.when == "call":
         if rep.failed:
-            # fails exactly as the profile predicts -> a PASS; the reason travels in the XML
-            rep.outcome = "passed"
-            rep.longrepr = None
-            item.user_properties.append(("known_gap", gap))
+            if any(item.get_closest_marker(m) for m in GAP_AS_XFAIL):
+                # with wasxfail set, pytest records it as xfailed: the UI shows an expected gap
+                rep.outcome = "skipped"
+                rep.wasxfail = gap
+            else:
+                # fails exactly as the profile predicts -> a PASS; the reason travels in the XML
+                rep.outcome = "passed"
+                rep.longrepr = None
+                item.user_properties.append(("known_gap", gap))
         elif rep.passed:
             rep.outcome = "failed"
             rep.longrepr = ("KNOWN GAP CLOSED: this test passed although the target profile lists it in "
