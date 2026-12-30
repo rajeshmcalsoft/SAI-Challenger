@@ -195,6 +195,24 @@ tests live in `tests/poc/data/ACL.json` (read through `lib/params.py`). Edit the
 `POC_PARAMS=<file>` selects another file. `test_acl_drop_exp.py` still lets `acl_exp_config.json` and `ACL_*`
 environment variables override the `acl_exp` section.
 
+### ACL scenario tests (test_poc_acl.py)
+
+Each class below is a chain of steps that share state (same structure as `TestPocAclDrop`). L2 setup and the
+no-ACL control check are done by the `l2_start` fixture in the first step of a class, so they are not tests
+and never show up as SKIPPED. Values come from `acl.scenarios` in `data/ACL.json`.
+
+| Class | What it checks |
+|---|---|
+| `test_poc_acl_single_action[DROP\|FORWARD\|EMPTY]` | one ACL table on the ingress port: one entry per listed TCP port with the same action (none for EMPTY); FORWARD and EMPTY must pass, DROP must drop; after removal all ports pass; the unlisted port is printed only |
+| `TestPocAclHierarchy` (`test_poc_acl_hierarchy_01` to `_09`, one result line per step) | port > table group > 2 tables (5 mixed DROP/FORWARD entries each: TCP/80,81 and TCP/82,83) > (action, priority); steps: create 2 tables, create entries, create group, group not bound (nothing filtered), bound to port 0 (forward filtered, reverse passes), bound to port 1 as well (both directions filtered), unbind and remove the ACL objects (everything passes), teardown. Highest priority wins per TCP port |
+| `TestPocAclTwoTableGroup` (`test_poc_acl_two_table_group_01` to `_08`, one result line per step) | 2 tables, one entry each on TCP/80 (T1 DROP prio 200, T2 FORWARD prio 100), both tables in one group bound to port 0; steps: create tables, create entries, create group with both tables, bind group, traffic (TCP/80 follows the entry in the table with the higher member priority, here T2 FORWARD; the entry priorities point the other way; control port 81 passes), unbind and remove the ACL objects, traffic (everything passes), teardown. Cross-table priority in a PARALLEL group is not defined in the docs; a target that differs goes in `expected_gaps` |
+| `TestPocAclTwoTableMixed` (`test_poc_acl_two_table_mixed_01` to `_08`, one result line per step) | 2 tables, each with a DROP and a FORWARD entry on TCP/80 (T1 DROP 200 / FORWARD 100, T2 DROP 180 / FORWARD 250), both tables in one group bound to port 0; steps: create tables, create entries, create group with both tables, bind group, traffic 5a (TCP/80 follows the winning entry of the table with the higher member priority, here T2 FORWARD; control port 81 passes), traffic 5b (the FORWARD 250 entry of T2 is removed, T2 DROP 180 now wins, TCP/80 must be dropped; control passes), unbind and remove the ACL objects, traffic (everything passes), teardown. Cross-table priority in a PARALLEL group is not defined in the docs; a target that differs goes in `expected_gaps` |
+| `test_poc_acl_neg_*` (traffic) | negative traffic: a DROP packet is not received; an unbound DROP table does not filter; an unmatched TCP port arrives |
+| `test_poc_acl_neg_entry_on_removed_table_rejected` (control plane) | creating an entry in a removed table is refused with an error status; "no answer" fails the test |
+
+The control-plane negative test needs no traffic. Docs available to this project do not define the result of an empty
+table or of conflicting actions in two tables of one group; those lines are `info only`.
+
 ## 9. Expected gaps
 
 A deviation from the SAI specification is not hidden: the test stays and is listed in expected_gaps in the profile

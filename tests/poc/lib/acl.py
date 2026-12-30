@@ -40,13 +40,14 @@ class AclHelper:
         self.log.append((f"create_table {list(fields)}", OK))
         return oid
 
-    def add_entry(self, table, priority, action, match):
+    def add_entry(self, table, priority, action, match, admin_state=None):
         """match: list of (FIELD_NAME, value, mask). Returns (status, oid).
+        admin_state: "true"/"false"; default is the JSON entry_admin_state.
         A failed create is NOT remembered, so it can never break cleanup."""
         attrs = [
             "SAI_ACL_ENTRY_ATTR_TABLE_ID", table,
             "SAI_ACL_ENTRY_ATTR_PRIORITY", str(priority),
-            "SAI_ACL_ENTRY_ATTR_ADMIN_STATE", _ACL["entry_admin_state"],
+            "SAI_ACL_ENTRY_ATTR_ADMIN_STATE", admin_state or _ACL["entry_admin_state"],
             "SAI_ACL_ENTRY_ATTR_ACTION_PACKET_ACTION", action,
         ]
         for name, value, mask in match:
@@ -74,6 +75,17 @@ class AclHelper:
         self.members.append(member)
         self.log.append(("create_group", OK))
         return group
+
+    def add_group_member(self, group, table, priority=_ACL["group_member_priority"]):
+        """Put one more table into an existing group. Returns the member oid."""
+        member = self.npu.create(SaiObjType.ACL_TABLE_GROUP_MEMBER, [
+            "SAI_ACL_TABLE_GROUP_MEMBER_ATTR_ACL_TABLE_GROUP_ID", group,
+            "SAI_ACL_TABLE_GROUP_MEMBER_ATTR_ACL_TABLE_ID", table,
+            "SAI_ACL_TABLE_GROUP_MEMBER_ATTR_PRIORITY", str(priority),
+        ])
+        self.members.append(member)
+        self.log.append((f"add_group_member prio {priority}", OK))
+        return member
 
     # ---- bind / unbind -------------------------------------------------
     def bind_to_port(self, acl_oid, port_oid, attr=PORT_ACL_ATTR):

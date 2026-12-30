@@ -102,6 +102,48 @@
       "reverse_port": 82,
       "low_prio": 100,
       "high_prio": 200
+    },
+    "scenarios": {
+      "_about": "Mentor scenarios in test_poc_acl.py: test_poc_acl_single_action, test_poc_acl_hierarchy, test_poc_acl_neg_*. TCP destination ports, priorities and (action, priority) lists. A bigger priority number wins.",
+      "empty_table": {
+        "ports": [80, 81]
+      },
+      "all_ports": {
+        "_about": "Used by test_poc_acl_single_action (DROP / FORWARD / EMPTY): one entry per listed TCP port with the same action; unlisted_port never has an entry (info only).",
+        "ports": [80, 81, 82],
+        "entry_priority": 100,
+        "unlisted_port": 84
+      },
+      "hierarchy": {
+        "_about": "test_poc_acl_hierarchy: port > table group > tables > entries. Each entry is [tcp_port, action, priority]; at least 5 mixed DROP/FORWARD entries per table. For one TCP port the entry with the biggest priority number wins. Table 1 uses ports 80 and 81, table 2 uses ports 82 and 83.",
+        "t1_entries": [[80, "DROP", 200], [80, "FORWARD", 190], [80, "DROP", 180], [81, "FORWARD", 170], [81, "DROP", 160]],
+        "t2_entries": [[82, "DROP", 300], [82, "FORWARD", 290], [82, "DROP", 280], [83, "FORWARD", 270], [83, "DROP", 260]],
+        "member_priority_t1": 100,
+        "member_priority_t2": 200
+      },
+      "two_table_group": {
+        "_about": "TestPocAclTwoTableGroup: one TCP port in two tables of one group. Each entry is [action, priority]; the table (member) priority decides across tables, bigger number wins; the entry priority only orders entries inside one table. control_port has no entry (must pass).",
+        "port": 80,
+        "t1_entry": ["DROP", 200],
+        "t2_entry": ["FORWARD", 100],
+        "control_port": 81,
+        "member_priority_t1": 100,
+        "member_priority_t2": 200
+      },
+      "two_table_mixed": {
+        "_about": "TestPocAclTwoTableMixed: one TCP port, two entries (DROP and FORWARD) in each of two tables of one group. Each entry is [action, priority]; inside a table the bigger priority number wins, across tables the bigger member priority number wins. control_port has no entry (must pass).",
+        "port": 80,
+        "control_port": 81,
+        "t1_entries": [["DROP", 200], ["FORWARD", 100]],
+        "t2_entries": [["DROP", 180], ["FORWARD", 250]],
+        "member_priority_t1": 100,
+        "member_priority_t2": 200
+      },
+      "negative": {
+        "drop_port": 80,
+        "other_port": 82,
+        "drop_priority": 200
+      }
     }
   },
   "counters": {
